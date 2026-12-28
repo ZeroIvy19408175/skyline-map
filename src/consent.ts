@@ -60,7 +60,14 @@ const STYLE = `
 .cc button:hover{background:#f1f3f4}
 .cc button.y{background:#1a73e8;border-color:#1a73e8;color:#fff}
 .cc button.y:hover{background:#1765cc}
-.cc button:focus-visible{outline:2px solid #1a73e8;outline-offset:2px}`;
+.cc button:focus-visible{outline:2px solid #1a73e8;outline-offset:2px}
+:root[data-theme='dark'] .cc{background:#2b2d31;color:#e8eaed;border-color:#3c4046;box-shadow:0 4px 16px rgb(0 0 0/.45)}
+:root[data-theme='dark'] .cc a{color:#8ab4f8}
+:root[data-theme='dark'] .cc a:focus-visible,:root[data-theme='dark'] .cc button:focus-visible{outline-color:#8ab4f8}
+:root[data-theme='dark'] .cc button{background:#2b2d31;border-color:#3c4046;color:#8ab4f8}
+:root[data-theme='dark'] .cc button:hover{background:#35383d}
+:root[data-theme='dark'] .cc button.y{background:#8ab4f8;border-color:#8ab4f8;color:#202124}
+:root[data-theme='dark'] .cc button.y:hover{background:#a8c7fa;border-color:#a8c7fa}`;
 
 let el: HTMLElement | null = null;
 function fill() {
