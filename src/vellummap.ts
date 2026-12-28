@@ -276,13 +276,13 @@ export function splitLegs(route: number[], stops: Vec3[], geom: (id: number) => 
 export interface DistrictStats { population?: number; homes?: number; jobs?: { commercial: number; industrial: number; office: number }; specializations?: string[] }
 export interface StopInfo { name?: string; stationId?: number }
 
-/** the strongest area id of a cell of a 900² u8x8 area grid (4 ids, then their 4 alphas); 0 = none */
+/** the strongest area id of a cell of a 900² u8x8 area grid (4 ids, then their 4 alphas); 0 = none, which is one of the four */
 export function areaAt(grid: Uint8Array, x: number, z: number): number {
   const i = Math.floor((x + 8640) / 19.2), j = Math.floor((z + 8640) / 19.2);
   if (i < 0 || j < 0 || i >= A || j >= A) return 0;
   const c = (j * A + i) * 8;
   let id = 0, a = 0;
-  for (let s = 0; s < 4; s++) if (grid[c + s] && grid[c + 4 + s] > a) { a = grid[c + 4 + s]; id = grid[c + s]; }
+  for (let s = 0; s < 4; s++) if (grid[c + 4 + s] > a) { a = grid[c + 4 + s]; id = grid[c + s]; }
   return id;
 }
 
@@ -396,6 +396,9 @@ export function vellumToCity(d: VellumDoc): CityData {
       const route = list(l, 'route', where).map((x) => sid(x, where)).filter((x) => x);
       splitLegs(route, stops.map((s) => s.p), (id) => geom.get(id)).forEach((path, i) => {
         const a = stops[i], b = stops[(i + 1) % stops.length];
+        // not finished: the way from the last stop doesn't come back to the first
+        const end = i === stops.length - 1 && path.length ? geom.get(path[path.length - 1]) : undefined;
+        if (end?.length && distToPolyline(b.p, end) > 200) return;
         const own = lineSegs.get(a.id + ',' + b.id)?.shift();
         segs.push(own ? { ...own, path } : { id: synthetic--, sn: a.id, en: b.id, icls: `${type} Line`, width: 0, name: `${type} Line`, customName: '', pts: [a.p, b.p], path });
       });

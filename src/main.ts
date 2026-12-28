@@ -45,7 +45,7 @@ async function adoptContext(raw: unknown): Promise<void> {
   if (!r || typeof r.city !== 'string' || !r.city || r.city.length > 200 || typeof r.updated !== 'string') return;
   const ctx = sanitizeContext(r, r.city), mine = await loadContext(ctx.city);
   if (!(Date.parse(r.updated) <= Date.now() + 86_400_000)) return; // no date, or one that would win for ever
-  if (!mine || mine.updated < r.updated) await saveContext(ctx);
+  if (!mine || mine.updated < r.updated) { await saveContext(ctx); if (state.city?.meta.name === ctx.city) await pricing.attach(state.city); }
 }
 // Send to Phone is built in only when VITE_SEND_TO_PHONE=1 (it needs the relay of wrangler.relay.jsonc); otherwise the
 // menu item stays hidden and pairing links are ignored
@@ -196,12 +196,13 @@ worker.onmessage = (e) => {
   const m = e.data;
   if (m.type === 'progress') { $('loadingStep').textContent = t(m.step) + '…'; $('loadingBar').style.width = m.pct + '%'; }
   else if (m.type === 'error') {
+    away = false;
     const lost = !!arriving; parsing = false; pending = null; arriving = null; for (const no of packed.values()) no(null); packed.clear(); $('loading').hidden = true;
     const more = !!(after || waiting);
     if (!after) document.body.classList.remove('g-opening');
-    if (atGallery() && !more) return; // its reader went back to the gallery meanwhile
+    if (atGallery() && !more) { beside(); return; } // its reader went back to the gallery meanwhile
     toast(t('Could not open map: {err}', { err: m.key ? t(m.key, m.params) : m.message }), m.params?.cs2 ? { label: t('Tell us'), href: cs2Issue(m.params.cs2) } : m.params?.save && { label: t('Tell us'), href: saveIssue(m.params.save) });
-    if (more) goOn(); else if (lost || shared) stay(); else if (!state.city) startPage();
+    if (more) goOn(); else if (lost || shared) stay(); else if (state.city) beside(); else startPage();
   }
   else if (m.type === 'city') { parsing = false; if (pending && m.kept) { pending.fresh = pending.blob === pending.save?.blob; pending.blob = new Blob([m.kept]); pending.better = looked; } showCity(m.city as BuiltCity); goOn(); }
   else if (m.type === 'route') { if (!schem.onRoute(m)) dir.onResult(m); }
@@ -257,7 +258,8 @@ const VELLUM_NOTICE_OFF = 'atlas:vellumNoticeOff';
 /** Ask before opening a .vellummap; resolves false when cancelled. Other files open straight away. */
 async function vellumNotice(f: File): Promise<boolean> {
   try { if (localStorage.getItem(VELLUM_NOTICE_OFF) === '1') return true; } catch { /* storage blocked: ask every time */ }
-  const head = new Uint8Array(await f.slice(0, 39).arrayBuffer());
+  const head = await f.slice(0, 39).arrayBuffer().then((b) => new Uint8Array(b), () => null);
+  if (!head) return true; // changed or gone: opening it says so
   if (/\.(cmm|cok)$/i.test(f.name) || new TextDecoder().decode(head.subarray(30)) === 'city.json') return true; // CSLModernMap's zip
   if (!/\.vellummap(\.gz)?$/i.test(f.name) && !(head[0] === 0x50 && head[1] === 0x4b && head[2] === 3 && head[3] === 4)) return true;
   const dlg = document.createElement('dialog');
@@ -313,11 +315,14 @@ let parsing = false, fetching: AbortController | null = null, target: string | n
 function goOn() { const l = waiting, c = after; waiting = null; after = null; if (l) openBuffer(l); else if (c) void openShared(c, true); }
 /** its reader went elsewhere. One that is being read already still becomes the open map, behind the gallery */
 let away = false;
-function giveUp() { if (!target) return; away = parsing; fetching?.abort(); target = null; after = null; document.body.classList.remove('g-opening'); $('loading').hidden = true; }
+function giveUp() { if (!target) return; away = parsing; fetching?.abort(); target = null; after = null; document.body.classList.remove('g-opening'); $('loading').hidden = true; if (!parsing) beside(); }
+/** the panel is that of the city on the map again, not of the one that was on its way */
+function beside() { if (shared) { const { city } = shared; void galleryUi().then((g) => { if (shared?.city === city && !target) g.opened(city); }); } else closeCity(); }
 /** a shared city couldn't be opened: the one before stays */
 function stay() {
   target = null; document.body.classList.remove('g-opening');
-  if (shared) { history.replaceState(null, '', `/c/${shared.city.id}`); const { city } = shared; void galleryUi().then((g) => g.opened(city)); }
+  beside();
+  if (shared) history.replaceState(null, '', `/c/${shared.city.id}`);
   else { dropSample(); if (!state.city) startPage(); }
 }
 async function openShared(c: SharedCity | string, waited = false) {
@@ -353,6 +358,7 @@ function showCity(city: BuiltCity) {
   shared = arriving; arriving = null; if (!after) { target = null; document.body.classList.remove('g-opening'); }
   if (shared) city.meta.name = shared.city.name; // it may have been renamed since
   if (nav.isActive()) nav.stop();
+  street.close();
   if (reach.isActive()) reach.close();
   if (measure.isActive()) measure.close();
   dir.reset();
@@ -384,7 +390,10 @@ function showCity(city: BuiltCity) {
   fitCity(!!shared, hashOk ? null : document.body.dataset.loadedOnce ? 800 : 0);
   document.body.dataset.loadedOnce = '1';
 
-  $('welcome').hidden = !atGallery() && !away; away = false; $('startBack').hidden = false; $('loading').hidden = true;
+  $('welcome').hidden = !atGallery() && !away; away = false;
+  // (not when another one is to be opened next: the address is that one's already)
+  if (shared && !after && !waiting && $('welcome').hidden && LINK.exec(location.pathname)?.[1] !== shared.city.id) history.replaceState(null, '', `/c/${shared.city.id}`);
+  $('startBack').hidden = false; $('loading').hidden = true;
   for (const id of ['topbar', 'layerSwitch', 'controls', 'dirFab']) $(id).hidden = false;
   $('cityChip').textContent = city.meta.name;
   cityTexts(city);
@@ -702,6 +711,7 @@ window.addEventListener('dragleave', (e) => { e.preventDefault(); if (--dragDept
 window.addEventListener('dragover', (e) => e.preventDefault());
 window.addEventListener('drop', (e) => {
   e.preventDefault(); dragDepth = 0; $('dropOverlay').hidden = true;
+  if (e.dataTransfer?.files.length) { street.close(); if (nav.isActive()) nav.stop(); } // what opens now would be hidden behind them
   if (street.dropped(e.dataTransfer)) return;
   const f = e.dataTransfer?.files?.[0];
   // a save (or .skysave) dropped on an open map loads over it; anything else opens as a map
@@ -995,6 +1005,7 @@ let galleryTop = 0;
 function closeStart() {
   stopPictures();
   $('welcome').hidden = true;
+  if (away) { away = false; beside(); } // one is still being read: until it is there, this map has its own panel
   if (atGallery() || (shared && location.pathname === '/')) history.pushState(null, '', shared ? `/c/${shared.city.id}` : '/');
   if (state.city) cityTexts(state.city);
 }
@@ -1003,7 +1014,6 @@ if (GUARDED) window.addEventListener('popstate', () => {
   if (id && id === target) return;
   const here = !!shared && !parsing && id === shared.city.id;
   if (id && !here) { void openShared(cities?.find(id) ?? id); return; }
-  if (target && here) cities?.opened(shared!.city);
   giveUp();
   // "/" with a shared city open: that was the start page
   if (!here && (shared || atGallery() || !state.city)) openStart(atGallery() ? galleryTop : 0); else closeStart();
@@ -1071,7 +1081,7 @@ $('sendPhone').onclick = () => {
     skysave: () => sim.skysave(false),
   }));
 };
-const openStart = (at = 0) => { closeDrawer(); void renderMine(); $('startBack').hidden = !state.city; startPage(); if (state.city) $('startBack').focus({ preventScroll: true }); $('welcome').scrollTop = at; };
+const openStart = (at = 0) => { if (nav.isActive()) nav.stop(); street.close(); closeDrawer(); void renderMine(); $('startBack').hidden = !state.city; startPage(); if (state.city) $('startBack').focus({ preventScroll: true }); $('welcome').scrollTop = at; };
 $('openOther').onclick = () => openStart();
 // reopened over a map: a way back to it (button or Esc)
 $('startBack').onclick = closeStart;
@@ -1102,8 +1112,8 @@ const ERRORS = ['Not a Skyline Map context file'];
 void ERRORS;
 // end i18n-keys
 /** translated label, or undefined when there is none (so `??` fallbacks still work) */
-const L = (k: string | undefined) => (k && LABELS[k] !== undefined ? t(LABELS[k]) : undefined);
-const modeName = (m: string) => (MODES[m] ? t(MODES[m]) : m);
+const L = (k: string | undefined) => (k && Object.hasOwn(LABELS, k) ? t(LABELS[k]) : undefined);
+const modeName = (m: string) => (Object.hasOwn(MODES, m) ? t(MODES[m]) : m);
 /** names the export leaves generic ("Toll booth") are shown in the UI language */
 const nameOf = (p: { name?: string; named?: number }) => (p.name && !p.named && GENERIC_NAMES.includes(p.name) ? t(p.name) : p.name ?? '');
 void BOOTH_KINDS;
@@ -1161,7 +1171,7 @@ function stopList(line: BuiltCity['meta']['lines'][number]) {
   const names = line.stopNames ?? [];
   if (!names.some(Boolean)) return '';
   let unnamed = 0;
-  const items = names.map((n) => n ? `<li><button class="stop-btn" data-stop="${esc(n)}"><i style="border-color:${line.color}"></i>${esc(n)}</button></li>` : `<li class="muted"><i style="border-color:${line.color}"></i>${t('Stop {n}', { n: ++unnamed })}</li>`).join('');
+  const items = names.map((n) => n ? `<li><button class="stop-btn" data-stop="${esc(n)}" data-of="${esc(line.name)}"><i style="border-color:${line.color}"></i>${esc(n)}</button></li>` : `<li class="muted"><i style="border-color:${line.color}"></i>${t('Stop {n}', { n: ++unnamed })}</li>`).join('');
   return `<div class="stops"><div class="stops-head">${line.shape === 'both' ? t('Stops · runs both ways') : t('Stops · circular route')}</div><ol style="--c:${line.color}">${items}</ol></div>`;
 }
 function fareRow(line: BuiltCity['meta']['lines'][number]) {
@@ -1202,7 +1212,7 @@ function describe(f: MapGeoJSONFeature, lng: number, lat: number) {
     const names = String(p.lines ?? p.name).split(' · ').filter(Boolean);
     panel(head(layer === 'busstop' ? t('Bus stop') : p.name || t('{mode} station', { mode: modeName(p.poi) }), `${modeName(p.poi)} · ${names.length ? tn(names.length, '{n} line', '{n} lines') : t('No line stops here')}`, iconDataUrl(p.poi, p.color)) +
       `<div class="p-rows">${names.map((n) => { const l = state.city!.meta.lines.find((x) => x.name === n); return `<div class="p-row"><span><i class="swatch" style="background:${l?.color ?? '#999'}"></i>${esc(n)}</span><span>${esc(l ? modeName(l.type) : '')}</span></div>`; }).join('')}</div>${sim.arrivalsHtml(String(p.sids ?? '').split(',').filter(Boolean).map(Number))}` +
-      `<div class="p-actions">${names.map((n) => { const l = state.city!.meta.lines.find((x) => x.name === n); return l ? `<button class="pill" data-line="${l.id}">${esc(t('Show {name}', { name: n }))}</button>` : ''; }).join('')}${!names.length ? '' : closeBtn({ kind: 'station', name: layer === 'station' ? p.name || undefined : undefined, at: fromLngLat(geom.coordinates[0], geom.coordinates[1]), scope: layer === 'busstop' ? 'road' : 'stretch' })}</div>`, p.color);
+      `<div class="p-actions">${names.map((n) => { const l = state.city!.meta.lines.find((x) => x.name === n); return l ? `<button class="pill" data-line="${l.id}">${esc(t('Show {name}', { name: n }))}</button>` : ''; }).join('')}${!names.length ? '' : closeBtn({ kind: 'station', name: layer === 'station' ? p.name || undefined : undefined, at: fromLngLat(geom.coordinates[0], geom.coordinates[1]), scope: layer === 'busstop' ? 'road' : 'stretch', stops: ownStops(p, layer) })}</div>`, p.color);
     setSelection([{ type: 'Feature', geometry: geom, properties: {} }]);
     return;
   }
@@ -1262,7 +1272,7 @@ function describeRest(f: MapGeoJSONFeature, p: any, layer: string, geom: any, ln
   setSelection(sel);
   const totalLen = p.name ? Math.round(sel.reduce((s, x) => s + lineLen(x.geometry.coordinates), 0)) : p.len;
   panel(head(name, (L(p.cls) ?? p.cls) + (p.brunnel === 'bridge' ? ' · ' + t('Bridge / elevated') : p.brunnel === 'tunnel' ? ' · ' + t('Tunnel') : '')) +
-    `<div class="p-rows">${row(hasLanes() ? 'Road type' : 'Road class', p.type)}${row('District', p.district)}${row('Lanes', p.lanes || null)}${row('Speed limit', p.speed ? fmtSpeed(p.speed) : null)}${row('Bike lane', p.bike ? t('Yes') : null)}${row('Carriageway', p.w ? fmtWidth(p.w) : null)}${row('One-way', p.oneway ? t('Yes') : null)}${row(p.name ? t('Total length') : t('Segment length'), totalLen ? panelLen(totalLen) : null)}${row('Elevation', p.z !== undefined ? fmtHeight(p.z) : null)}</div>${hasLanes() ? '' : `<p class="p-note">${esc(p.id !== undefined && sim.roadFact(Number(p.id)) ? t('Road class is from the .vellummap file, which has no lanes. The road type, lanes and speed limit below come from your save.') : t('Road class is from the .vellummap file; the drawn style also uses the road width. The file has no lanes, speed limits or one-way streets.'))}</p>`}${p.id !== undefined && !/rail|subway|monorail|tram|cablecar/.test(p.cls) ? sim.roadHtml(Number(p.id), !!p.oneway || !!sim.roadFact(Number(p.id))?.oneway) : ''}${p.id !== undefined && !['runway', 'taxiway', 'canal', 'ferry'].includes(p.cls) ? `<div class="p-actions">${closeBtn({ kind: /rail|subway|monorail|tram|cablecar/.test(p.cls) ? 'rail' : 'road', seg: Number(p.id) })}</div>` : ''}`);
+    `<div class="p-rows">${row(hasLanes() ? 'Road type' : 'Road class', p.type)}${row('District', p.district)}${row('Lanes', (p.driven ?? p.lanes) || null)}${row('Speed limit', p.speed ? fmtSpeed(p.speed) : null)}${row('Bike lane', p.bike ? t('Yes') : null)}${row('Carriageway', p.w ? fmtWidth(p.w) : null)}${row('One-way', p.oneway ? t('Yes') : null)}${row(p.name ? t('Total length') : t('Segment length'), totalLen ? panelLen(totalLen) : null)}${row('Elevation', p.z !== undefined ? fmtHeight(p.z) : null)}</div>${hasLanes() ? '' : `<p class="p-note">${esc(p.id !== undefined && sim.roadFact(Number(p.id)) ? t('Road class is from the .vellummap file, which has no lanes. The road type, lanes and speed limit below come from your save.') : t('Road class is from the .vellummap file; the drawn style also uses the road width. The file has no lanes, speed limits or one-way streets.'))}</p>`}${p.id !== undefined && !/rail|subway|monorail|tram|cablecar/.test(p.cls) ? sim.roadHtml(Number(p.id), !!p.oneway || !!sim.roadFact(Number(p.id))?.oneway) : ''}${p.id !== undefined && !['runway', 'taxiway', 'canal', 'ferry'].includes(p.cls) ? `<div class="p-actions">${closeBtn({ kind: /rail|subway|monorail|tram|cablecar/.test(p.cls) ? 'rail' : 'road', seg: Number(p.id) })}</div>` : ''}`);
 }
 /** The district shown as a soft region (estimated: no district shapes in the export), redrawn on theme changes. */
 let glowDistrict: number | null = null;
@@ -1297,6 +1307,8 @@ function inPoly(pt: [number, number], rings: [number, number][][]) {
   return inside(rings[0]) && !rings.slice(1).some(inside);
 }
 /** "What if it closes?" button for a panel */
+/** a named station's stops, so that closing it leaves another one of that name open */
+const ownStops = (p: Record<string, unknown>, layer: string) => (layer === 'station' && p.name && p.sids ? String(p.sids).split(',').map(Number) : undefined);
 function closeBtn(p: import('./closure').ClosurePick) {
   if (!canRoute()) return '';
   return `<button class="pill" data-close-pick="${esc(JSON.stringify(p))}"><svg viewBox="0 0 24 24" width="16" height="16"><path fill-rule="evenodd" d="${CLOSURE_ICON}"/></svg>${t('What if it closes?')}</button>`;
@@ -1319,7 +1331,8 @@ $('panelBody').addEventListener('click', (e) => {
   const tab = (t.closest('[data-open-pricing]') as HTMLElement | null)?.dataset.openPricing;
   if (tab) return pricingEd.open(tab as 'tolls');
   const stop = (t.closest('[data-stop]') as HTMLElement | null)?.dataset.stop;
-  const f = stop && state.city!.sources.places.features.find((x) => x.properties.kind === 'station' && x.properties.name === stop);
+  const called = stop ? state.city!.sources.places.features.filter((x) => x.properties.kind === 'station' && x.properties.name === stop) : [], of = (t.closest('[data-stop]') as HTMLElement | null)?.dataset.of;
+  const f = called.find((x) => String(x.properties.lines).split(' · ').includes(of!)) ?? called[0];
   if (f) map.flyTo({ center: (f.geometry as any).coordinates, zoom: Math.max(map.getZoom(), 16), speed: 1.4 });
 });
 
@@ -1394,7 +1407,8 @@ const schem = createSchematic({
   worker, pricing,
   cityName: () => state.city?.meta.name ?? '',
   showStation: (p) => {
-    const se = state.city?.search.find((x) => x.kind === 'station' && x.name === p.label);
+    const far = (x: SearchEntry) => Math.hypot(x.center[0] - p.ll[0], x.center[1] - p.ll[1]);
+    const se = state.city?.search.filter((x) => x.kind === 'station' && x.name === p.label).sort((a, b) => far(a) - far(b))[0];
     if (se) choose(se); else map.flyTo({ center: p.ll, zoom: 16.5, speed: 1.6 });
   },
   showLine: (id) => selectLine(id, true),
@@ -1546,7 +1560,7 @@ function closurePickAt(pt: { x: number; y: number }) {
   const layers = (ids: string[]) => ids.filter((id) => map.getLayer(id) && map.getLayoutProperty(id, 'visibility') !== 'none');
   // stations first (small targets on top of track), then whatever is drawn on top
   const st = map.queryRenderedFeatures(box, { layers: layers(['station', 'busstop']) })[0];
-  if (st) { const c = (st.geometry as any).coordinates as [number, number]; return closure.pick({ kind: 'station', name: st.layer.id === 'station' ? (st.properties.name || undefined) : undefined, at: fromLngLat(c[0], c[1]), scope: st.layer.id === 'busstop' ? 'road' : 'stretch' }); }
+  if (st) { const c = (st.geometry as any).coordinates as [number, number]; return closure.pick({ kind: 'station', name: st.layer.id === 'station' ? (st.properties.name || undefined) : undefined, at: fromLngLat(c[0], c[1]), scope: st.layer.id === 'busstop' ? 'road' : 'stretch', stops: ownStops(st.properties, st.layer.id) }); }
   const RAIL = ['ground-rail', 'bridge-rail', 'tunnel-rail', 'ground-subway', 'bridge-subway', 'ground-tram', 'bridge-tram', 'tunnel-tram'];
   // a drawn transit line is also the only way to reach metro tunnels (they aren't drawn): it closes the track under it
   for (const f of map.queryRenderedFeatures(box, { layers: layers([...RAIL, 'transit-line', 'bridge-fill', 'road-fill', 'tunnel-fill']) })) {
@@ -1619,7 +1633,7 @@ function runSearch() {
     const n = s.name.toLowerCase();
     const i = n.indexOf(q);
     if (i < 0 && !kindOf(s).toLowerCase().includes(q)) continue; // "park" finds the parks, whatever they are called
-    const key = s.kind + s.name;
+    const key = s.kind + s.name + (s.kind === 'station' ? s.center : ''); // two stations can have one name
     if (seen.has(key)) continue;
     seen.add(key);
     scored.push([(i === 0 ? 0 : i > 0 ? 10 : 30) + (KIND_ORDER[s.kind] ?? 5) * 2 + n.length / 100, s]);
@@ -1646,8 +1660,11 @@ function showSearchedRoad(name: string) {
   panelRefresh = () => showSearchedRoad(name);
   const p = f.properties;
   const len = Math.round(all.reduce((t, x) => t + lineLen(x.geometry.coordinates), 0));
+  const line = f.geometry.coordinates; panelPlace = { label: name, ll: line[line.length >> 1], seg: Number(p.id) };
   panel(head(name, L(p.cls) ?? t('Road')) + `<div class="p-rows">${row('Road type', p.type)}${row('Total length', panelLen(len))}${row('Segments', all.length)}</div>`);
 }
+/** the layer that a place found by search is drawn in */
+const LABEL: Record<string, string> = { poi: 'poi', station: 'station', park: 'park-label' };
 function choose(s: SearchEntry) {
   $('searchbox').classList.remove('open');
   searchInput.value = s.name; searchInput.blur();
@@ -1655,20 +1672,20 @@ function choose(s: SearchEntry) {
   sim.close(); discoveries.close();
   const tool = measure.isActive() || reach.isActive() || closure.isActive();
   if (s.kind === 'line' && !tool) { const l = state.city!.meta.lines.find((x) => x.name === s.name); if (l) return selectLine(l.id, true); }
-  if (s.bbox) map.fitBounds([[s.bbox[0], s.bbox[1]], [s.bbox[2], s.bbox[3]]], { padding: { top: 100, bottom: 60, left: innerWidth > 700 ? 420 : 40, right: 60 }, maxZoom: 16.5 });
-  else map.flyTo({ center: s.center, zoom: s.zoom, speed: 1.6 });
-  if (tool) return;
-  if (s.kind === 'road') showSearchedRoad(s.name);
+  const go = () => { if (s.bbox) map.fitBounds([[s.bbox[0], s.bbox[1]], [s.bbox[2], s.bbox[3]]], { padding: { top: 100, bottom: 60, left: innerWidth > 700 ? 420 : 40, right: 60 }, maxZoom: 16.5 }); else map.flyTo({ center: s.center, zoom: s.zoom, speed: 1.6 }); };
+  if (tool || s.kind === 'road') { go(); if (!tool) showSearchedRoad(s.name); }
   else {
+    map.stop(); // the end of a movement still going on isn't this one's
     map.once('moveend', () => {
       const pt = map.project(s.center);
-      // a landmark's own place, found by position: its label may be hidden behind another one
-      const poi = s.kind === 'poi' && state.city?.sources.places.features.find((x) => x.properties.kind === 'poi' && x.properties.name === s.name && String((x.geometry as any).coordinates) === String(s.center));
-      const f = poi ? { ...poi, layer: { id: 'poi' }, source: 'places' } as unknown as MapGeoJSONFeature : map.queryRenderedFeatures([[pt.x - 20, pt.y - 20], [pt.x + 20, pt.y + 20]], { layers: ['district-label', 'park-label', 'poi', 'station'].filter((l) => map.getLayer(l)) }).find((x) => x.properties.name === s.name);
+      // its own place, found by position: its label may be hidden behind another one, or not drawn yet
+      const poi = LABEL[s.kind] && state.city?.sources.places.features.find((x) => x.properties.kind === s.kind && x.properties.name === s.name && String((x.geometry as any).coordinates) === String(s.center));
+      const f = poi ? { ...poi, layer: { id: LABEL[s.kind] }, source: 'places' } as unknown as MapGeoJSONFeature : map.queryRenderedFeatures([[pt.x - 20, pt.y - 20], [pt.x + 20, pt.y + 20]], { layers: ['district-label', 'park-label', 'poi', 'station'].filter((l) => map.getLayer(l)) }).find((x) => x.properties.name === s.name);
       if (s.kind === 'district') showDistrict(s.name);
       else if (f) describe(f, s.center[0], s.center[1]);
-      else panel(head(s.name, s.kind === 'district' ? t('District') : L(s.sub) ?? s.sub));
+      else { panelPlace = { label: s.name, ll: s.center }; panel(head(s.name, s.kind === 'district' ? t('District') : L(s.sub) ?? s.sub)); }
     });
+    go(); // after the listener: with reduced motion the map is there at once
   }
 }
 searchInput.addEventListener('input', runSearch);
