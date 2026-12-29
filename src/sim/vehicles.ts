@@ -3,7 +3,9 @@
 // records out differently: they throw, and traffic stays per segment as before.
 import { SaveError, section, endSection, type SaveData } from './reader';
 
-const NPATH = 262144;
+/** path units: the game's own number, and what mods that lift the limit write into the same section. Twice as many is known
+ *  from a real save; four and eight times are read in case there are such mods */
+const PATHS = [262144, 524288, 1048576, 2097152] as const;
 /** slots for driving and for parked vehicles: the game's own, and those of the More Vehicles mod, which writes its longer
  *  arrays into the same section. The save names the mod, but a renamed copy of it would be missed: the size that reads up to
  *  the section's very end is the right one */
@@ -157,6 +159,12 @@ function vehiclesOf(sd: SaveData, NV: number, NPARKED: number): SaveVehicles {
 }
 
 export function readPaths(sd: SaveData): SavePaths {
+  let first: unknown;
+  for (const n of PATHS) try { return pathsOf(sd, n); } catch (err) { first ??= err; }
+  throw first;
+}
+
+function pathsOf(sd: SaveData, NPATH: number): SavePaths {
   const sec = section(sd, 'PathManager');
   if (!sec) throw new SaveError('corrupt', 'no PathManager section');
   const { s, end } = sec;
