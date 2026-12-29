@@ -91,6 +91,7 @@ const state = {
   opts: { transit: true, bus: false, cycling: false, grid: false, labels: true, contours: false, neutralRoads: false, ...saved.opts, buildings3d: true } as Omit<StyleOptions, 'theme' | 'terrain'>,
   terrain3d: false,
   city: null as BuiltCity | null,
+  selectedTransitLines: [] as number[],
   contoursLoaded: false,
   currentFile: '' as string,
   /** this map's entry in recent cities (recent.ts), or null when it isn't remembered (the sample city) */
@@ -105,7 +106,7 @@ let trafficMode: TrafficMode = (() => { try { return localStorage.getItem(TRAFFI
 /** the city's own buildings and trees on the tilted map, while they are shown */
 let standing: Standing | null = null;
 const persist = () => { try { localStorage.setItem('atlas:opts', JSON.stringify({ mode: state.mode === 'satellite' ? 'map' : state.mode, opts: state.opts })); } catch { /* private mode */ } };
-const styleOpts = (): StyleOptions => ({ ...state.opts, ...(hasLanes() ? {} : { bikeFromSave: true }), theme: state.mode === 'night' ? 'dark' : 'light', satellite: state.mode === 'satellite', terrain: state.mode === 'terrain', contours: state.opts.contours || state.mode === 'terrain' });
+const styleOpts = (): StyleOptions => ({ ...state.opts, selectedTransitLines: state.selectedTransitLines, ...(hasLanes() ? {} : { bikeFromSave: true }), theme: state.mode === 'night' ? 'dark' : 'light', satellite: state.mode === 'satellite', terrain: state.mode === 'terrain', contours: state.opts.contours || state.mode === 'terrain' });
 
 // ------------------------------------------------------------------ map
 const initialHash = location.hash; // a shared link's position wins over fit-to-city
@@ -370,6 +371,7 @@ function showCity(city: BuiltCity) {
   closure.reset();
   sim.reset();
   $('discoverBtn').hidden = !discoveries.count();
+  state.selectedTransitLines = [];
   state.city = city; pricing.leave(); groups.close();
   state.contoursLoaded = false;
   setDem(city.dem);
@@ -589,7 +591,7 @@ async function takePictures() {
       skip.add(key);
       if (!of) continue;
       const { shoot } = await import('./shot');
-      const got = await shoot(of.map, newWorker, buildStyle({ ...styleOpts(), satellite: false }, fontBase), shields, (m, c) => picture(600, 315, m, c.meta.bounds), stop.signal)
+      const got = await shoot(of.map, newWorker, buildStyle({ ...styleOpts(), satellite: false, selectedTransitLines: [] }, fontBase), shields, (m, c) => picture(600, 315, m, c.meta.bounds), stop.signal)
         .catch((err) => { if (!stop.signal.aborted) { noPicture.add(key); console.warn('[atlas] no picture', err); } return null; });
       if (stop.signal.aborted || !got) continue;
       if (f) await pictureFolder(f, got); else await rememberPicture(r!.id, got);
@@ -1127,7 +1129,25 @@ void BOOTH_KINDS;
 const INTERACTIVE = ['station', 'toll', 'poi', 'park-label', 'district-label', 'busstop', 'transit-line', 'building-3d', 'building', 'bridge-fill', 'road-fill', 'tunnel-fill', 'ground-rail', 'bridge-rail', 'ground-subway', 'bridge-subway', 'runway', 'lots'];
 const interactive = () => INTERACTIVE.filter((id) => map.getLayer(id) && map.getLayoutProperty(id, 'visibility') !== 'none');
 
-function setSelection(features: { type: 'Feature'; geometry: any; properties: any }[]) {
+function setTransitSelection(ids: number[]) {
+  const selected = [...new Set(ids)].sort((a, b) => a - b);
+  if (selected.length === state.selectedTransitLines.length && selected.every((id, i) => id === state.selectedTransitLines[i])) return;
+  state.selectedTransitLines = selected;
+  if (!map.getLayer('transit-line') || !map.getLayer('transit-casing')) return;
+  const next = buildStyle(styleOpts(), fontBase);
+  for (const layerId of ['transit-casing', 'transit-line']) {
+    const layer = next.layers.find(l => l.id === layerId) as any;
+    const before = currentStyle.layers.findIndex(l => l.id === layerId);
+    if (!layer || before < 0) continue;
+    for (const name of ['line-color', 'line-width'] as const) map.setPaintProperty(layerId, name, layer.paint[name]);
+    map.setLayoutProperty(layerId, 'line-sort-key', layer.layout['line-sort-key'] ?? null);
+    map.setFilter(layerId, layer.filter);
+    currentStyle.layers[before] = layer;
+  }
+}
+
+function setSelection(features: { type: 'Feature'; geometry: any; properties: any }[], transitLines: number[] = []) {
+  setTransitSelection(transitLines);
   (map.getSource('selection') as GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features });
   glowDistrict = null; clearDistrictGlow(map);
 }
@@ -1196,13 +1216,13 @@ function pathNote(line: BuiltCity['meta']['lines'][number]) {
 const groupRows = () => pricing.groups.map((g) => { const ls = groups.linesOf(g.lines); return { at: g.at, name: g.name, type: ls[0].type, color: ls[0].color, lines: ls }; });
 /** several of the game's lines as one: all of them on the map, and the list of them */
 function selectGroup(at: number, fit: boolean) {
-  const g = groupRows()[at], c = state.city!;
+  const g = groupRows()[at];
   if (!g) return closePanel();
   if (fit) groups.close();
   panelPlace = null;
   if (!state.opts.transit || (g.type === 'bus' && !state.opts.bus)) { state.opts.transit = true; if (g.type === 'bus') state.opts.bus = true; applyStyle(); }
-  const ids = new Set(g.lines.map((l) => l.id)), b = g.lines.flatMap((l) => (l.bbox ? [l.bbox] : []));
-  setSelection((c.sources.transit.features as any[]).filter((f) => ids.has(f.properties.line)).map((f) => ({ type: 'Feature', geometry: f.geometry, properties: {} })));
+  const drawn = g.lines.filter(l => l.bbox), b = drawn.map(l => l.bbox!);
+  setSelection([], drawn.map(l => l.id));
   if (fit && b.length) map.fitBounds([[Math.min(...b.map((x) => x[0])), Math.min(...b.map((x) => x[1]))], [Math.max(...b.map((x) => x[2])), Math.max(...b.map((x) => x[3]))]], { padding: { top: 90, bottom: 60, left: innerWidth > 700 ? 420 : 40, right: 60 }, maxZoom: 15.5 });
   const first = g.lines[0].id;
   panelRefresh = () => { const now = pricing.groupOf(first); if (now) selectGroup(now.at, false); else selectLine(first, false); };
@@ -1216,8 +1236,7 @@ function selectLine(id: number, fit: boolean) {
   if (!line) return;
   if (!state.opts.transit) { state.opts.transit = true; applyStyle(); }
   if (line.type === 'bus' && !state.opts.bus) { state.opts.bus = true; applyStyle(); }
-  const feats = c.sources.transit.features.filter((f) => f.properties.line === id) as any[];
-  setSelection(feats.map((f) => ({ type: 'Feature', geometry: f.geometry, properties: {} })));
+  setSelection([], line.bbox ? [id] : []);
   if (fit && line.bbox) map.fitBounds([[line.bbox[0], line.bbox[1]], [line.bbox[2], line.bbox[3]]], { padding: { top: 90, bottom: 60, left: innerWidth > 700 ? 420 : 40, right: 60 }, maxZoom: 15.5 });
   const stations = c.sources.places.features.filter((f) => (f.properties.kind === 'station' || f.properties.kind === 'busstop') && String(f.properties.lines).split(' · ').includes(line.name)).length;
   panelRefresh = () => selectLine(id, false);
