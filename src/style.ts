@@ -10,7 +10,7 @@ export interface StyleOptions { theme: Theme; terrain: boolean; transit: boolean
   /** grey highways and main roads instead of yellow and orange (Layers menu) */
   neutralRoads?: boolean;
   /** pictures from above over the map's own areas, roads and buildings (street/satellite.ts) */
-  satellite?: boolean }
+  satellite?: boolean; selectedTransitLines?: number[] }
 
 type E = ExpressionSpecification;
 
@@ -105,6 +105,13 @@ export function buildStyle(o: StyleOptions, fontBase: string): StyleSpecificatio
   const font = (w: 'Regular' | 'Medium' | 'SemiBold' | 'Bold') => [`Pretendard ${w}`];
   const vis = (on: boolean) => (on ? 'visible' : 'none') as 'visible' | 'none';
   const lbl = vis(o.labels);
+  const selectedTransit = o.selectedTransitLines?.length ? ['in', ['get', 'line'], ['literal', o.selectedTransitLines]] as E : null;
+  const transitWidth = (bus: number, rail: number): E => selectedTransit ? ['case', selectedTransit, ['match', ['get', 'mode'], 'bus', bus * 2, rail * 2], ['match', ['get', 'mode'], 'bus', bus, rail]] as E : ['match', ['get', 'mode'], 'bus', bus, rail] as E;
+  const transitWidths = (widths: [number, number, number, number, number, number]): E => ['interpolate', ['linear'], ['zoom'], 11, transitWidth(widths[0], widths[1]), 15, transitWidth(widths[2], widths[3]), 18, transitWidth(widths[4], widths[5])] as E;
+  const transitSort: E = selectedTransit ? ['case', selectedTransit, 2, ['match', ['get', 'mode'], 'bus', 0, 1]] as E : ['match', ['get', 'mode'], 'bus', 0, 1] as E;
+  const visibleTransitModes: E = ['in', ['get', 'mode'], ['literal', o.bus ? ['metro', 'train', 'tram', 'monorail', 'cablecar', 'ferry', 'bus'] : ['metro', 'train', 'tram', 'monorail', 'cablecar']]];
+  const transitFilter: E = selectedTransit ? ['any', visibleTransitModes, selectedTransit] : visibleTransitModes;
+  const transitCasing: E = o.theme === 'light' && !o.satellite ? ['case', ['==', ['get', 'tone'], 1], EDGE.light, p.halo] : ['case', ['==', ['get', 'tone'], -1], EDGE.dark, p.halo];
   const groundRoad: E = ['all', ['==', ['get', 'brunnel'], ''], ['in', ['get', 'cls'], ['literal', CLASSES]]] as unknown as E;
   const bridgeRoad: E = ['all', ['==', ['get', 'brunnel'], 'bridge'], ['in', ['get', 'cls'], ['literal', CLASSES]]] as unknown as E;
   const tunnelRoad: E = ['all', ['==', ['get', 'brunnel'], 'tunnel'], ['in', ['get', 'cls'], ['literal', CLASSES]]] as unknown as E;
@@ -227,21 +234,21 @@ export function buildStyle(o: StyleOptions, fontBase: string): StyleSpecificatio
 
     // ---- transit overlay
     {
-      id: 'transit-casing', type: 'line', source: 'transit', layout: { visibility: vis(o.transit), 'line-join': 'round', 'line-cap': 'round' },
-      filter: ['in', ['get', 'mode'], ['literal', o.bus ? ['metro', 'train', 'tram', 'monorail', 'cablecar', 'ferry', 'bus'] : ['metro', 'train', 'tram', 'monorail', 'cablecar']]],
+      id: 'transit-casing', type: 'line', source: 'transit', layout: { visibility: vis(o.transit), 'line-join': 'round', 'line-cap': 'round', ...(selectedTransit ? { 'line-sort-key': ['case', selectedTransit, 1, 0] } : {}) },
+      filter: transitFilter,
       paint: {
-        'line-color': o.theme === 'light' && !o.satellite ? ['case', ['==', ['get', 'tone'], 1], EDGE.light, p.halo] : ['case', ['==', ['get', 'tone'], -1], EDGE.dark, p.halo],
-        'line-width': ['interpolate', ['linear'], ['zoom'], 11, ['match', ['get', 'mode'], 'bus', 2, 3.4], 15, ['match', ['get', 'mode'], 'bus', 3.6, 6], 18, ['match', ['get', 'mode'], 'bus', 5, 8]],
+        'line-color': selectedTransit ? ['case', selectedTransit, transitCasing, p.halo] : transitCasing,
+        'line-width': transitWidths([2, 3.4, 3.6, 6, 5, 8]),
         'line-offset': ['interpolate', ['linear'], ['zoom'], 11, ['*', ['get', 'offset'], 1.8], 15, ['*', ['get', 'offset'], ['match', ['get', 'mode'], 'bus', 2.4, 3.6]], 18, ['*', ['get', 'offset'], ['match', ['get', 'mode'], 'bus', 3.4, 5]]],
         'line-opacity': ['match', ['get', 'mode'], 'bus', 0.7, 0.9],
       },
     } as LayerSpecification,
     {
-      id: 'transit-line', type: 'line', source: 'transit', layout: { visibility: vis(o.transit), 'line-join': 'round', 'line-cap': 'round', 'line-sort-key': ['match', ['get', 'mode'], 'bus', 0, 1] },
-      filter: ['in', ['get', 'mode'], ['literal', o.bus ? ['metro', 'train', 'tram', 'monorail', 'cablecar', 'ferry', 'bus'] : ['metro', 'train', 'tram', 'monorail', 'cablecar']]],
+      id: 'transit-line', type: 'line', source: 'transit', layout: { visibility: vis(o.transit), 'line-join': 'round', 'line-cap': 'round', 'line-sort-key': transitSort },
+      filter: transitFilter,
       paint: {
-        'line-color': ['get', 'color'],
-        'line-width': ['interpolate', ['linear'], ['zoom'], 11, ['match', ['get', 'mode'], 'bus', 1, 1.8], 15, ['match', ['get', 'mode'], 'bus', 2, 3.6], 18, ['match', ['get', 'mode'], 'bus', 3, 5]],
+        'line-color': selectedTransit ? ['case', selectedTransit, ['get', 'color'], o.theme === 'dark' || o.satellite ? '#777777' : '#999999'] : ['get', 'color'],
+        'line-width': transitWidths([1, 1.8, 2, 3.6, 3, 5]),
         'line-offset': ['interpolate', ['linear'], ['zoom'], 11, ['*', ['get', 'offset'], 1.8], 15, ['*', ['get', 'offset'], ['match', ['get', 'mode'], 'bus', 2.4, 3.6]], 18, ['*', ['get', 'offset'], ['match', ['get', 'mode'], 'bus', 3.4, 5]]],
         // a leg rebuilt from the network (.cmm, no path in the file) is fainter: an estimate, not the game's path
         'line-opacity': ['case', ['==', ['get', 'est'], 1], 0.45, ['match', ['get', 'mode'], 'bus', 0.85, 1]],
