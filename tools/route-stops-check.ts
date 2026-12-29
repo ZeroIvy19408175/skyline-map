@@ -126,6 +126,24 @@ function unit() {
     ok(!!A.route([50, 0], [1550, 0], 'drive')[0].tolls?.length, 'the short way has a toll');
     const free = A.route([50, 0], [1550, 0], 'drive', { avoidTolls: true }); ok(!!free.length && free.every((r) => !r.tolls?.length), 'avoiding tolls offers no way with one');
   }
+  // a highway and a longer way round without one; then only the highway
+  {
+    const pts: [number, number, number][] = [[1, 0, 0], [2, 300, 0], [3, 1300, 0], [4, 1600, 0], [5, 300, 500], [6, 1300, 500]];
+    const way: [number, number, number, string][] = [[1, 1, 2, 'Basic Road'], [2, 2, 3, 'Highway'], [3, 3, 4, 'Basic Road']];
+    const round: typeof way = [[4, 2, 5, 'Basic Road'], [5, 5, 6, 'Basic Road'], [6, 6, 3, 'Basic Road']], on = (r: Route) => r.legs.some((l) => l.roads?.some((x) => x.seg === 2));
+    const A = toy(pts, [...way, ...round]), B = toy(pts, way), fast = A.route([50, 0], [1550, 0], 'drive'), slow = A.route([50, 0], [1550, 0], 'drive', { avoidHighways: true });
+    ok(on(fast[0]) && !fast[0].highwayLeft, 'the short way is a highway');
+    ok(!!slow.length && !slow.some(on) && !slow[0].highwayLeft, 'avoiding highways offers no way with one');
+    const forced = B.route([50, 0], [1550, 0], 'drive', { avoidHighways: true })[0], plain = B.route([50, 0], [1550, 0], 'drive')[0];
+    ok(!!forced && on(forced) && !!forced.highwayLeft && Math.abs(forced.time - plain.time) < 0.01, 'the only way is still offered, says so, and takes as long as before');
+    ok(!A.routeVia([[50, 0], [250, 0], [1550, 0]], 'drive', { avoidHighways: true }).some(on), 'and through a stop');
+    // 20 m of highway against 4 km round
+    const C = toy([[1, 0, 0], [2, 300, 0], [3, 320, 0], [4, 620, 0], [5, 300, 2000], [6, 320, 2000]], [[1, 1, 2, 'Basic Road'], [2, 2, 3, 'Highway'], [3, 3, 4, 'Basic Road'], ...round]);
+    ok(!C.route([50, 0], [570, 0], 'drive', { avoidHighways: true }).some(on), 'however short the highway and long the way round');
+    // both to be avoided: 1 km of highway without a gate, or an ordinary road through one
+    const D = toy(pts, [...way, ...round], undefined, { booths: [{ id: 77, name: 'Booth', roads: [] }], gateOf: new Map([[5, 77]]), boothOf: new Map(), orphans: [] } as never), both = D.route([50, 0], [1550, 0], 'drive', { avoidTolls: true, avoidHighways: true });
+    ok(!!both.length && both.every((r) => on(r) && !r.tolls?.length && !!r.highwayLeft), 'with both to be avoided, a gate weighs more than a highway');
+  }
 
   console.log('limits');
   ok(R.routeVia([start, stop, behind], 'transit').length === 0, 'transit has no stops');

@@ -125,9 +125,9 @@ no TM:PE rule is used.
   TM:PE's highway rules on (they rewrite arrows on highways at run time).
 - **Priority signs, timed lights, turn-on-red:** they carry no timing data in the save.
 
-**Toggle:** Directions shows a "Traffic rules from my save" switch while rules are loaded. Switching it off, or
-removing the save, gives exactly the export-only routes; reach and closures always use the rules while a save
-is loaded.
+**No switch:** directions, reach and closures always use the rules while a save is loaded; removing the save gives
+exactly the export-only routes. (Directions had a switch for it until issue 169; `route(..., { rules: false })` is
+still there for the checks.)
 
 **Effect in the test city** (TM:PE 11.9.4; speed limits, restrictions and junction restrictions on; U-turns off; aggression High):
 - 1,416 exact one-ways;
@@ -154,21 +154,21 @@ is loaded.
 ## Traffic-aware routing (optional estimate)
 
 Directions shows a "Traffic-aware routing" switch (교통 상황 반영) while a matched save is loaded. It is off by
-default and independent of "Traffic rules from my save". Once switched on, it stays on for the rest of the visit when a
+default. Once switched on, it stays on for the rest of the visit when a
 save is removed and loaded again. It is one setting in the worker's router, so reach and
 "Close a road or station" follow it too and say so.
 
 - **Model:** each matched road's driving time × a multiplier for its `m_trafficDensity` at the moment of saving.
-  The multiplier is 1.00 up to 5 %, 1.16 at 45 %, 1.56 at 55 %, 2.09 at 75 % and 3.57 at 95 % or more.
-- **Where it comes from:** the curve is measured from 27,463 private cars in 19 saves of 4 cities, as speed against
-  lane limit. The game itself has no density-to-speed rule; derivation, calibration and validation are in
+  The multiplier is 1.00 up to 5 %, 1.16 at 45 %, 2.1 at 55 %, 3.9 at 75 % and 4.8 at 95 % or more.
+- **Where it comes from:** up to 45 % the curve is measured from 27,463 private cars in 19 saves of 4 cities, as speed against
+  lane limit; above that from the delay on one-way roads in 14 saves of 5 cities. The game itself has no density-to-speed rule; derivation, calibration and validation are in
   [research/traffic-model.md](research/traffic-model.md).
 - **By direction (experimental, off by default):** "Traffic by direction" under the switch makes the direction driven
   use its own share of the density on two-way roads where the save's vehicles tell the directions apart
   (`src/sim/directional.ts`, [research/directional-traffic.md](research/directional-traffic.md)). Elsewhere, and with
   the option off, both directions use the road's value. It is independent of the map's traffic display mode.
-- **Route colours:** the chosen route's slow stretches are coloured on the map (orange from ×1.3, red from ×2, dark red
-  from ×3), from the traffic the routing uses.
+- **Route colours:** the chosen route's slow stretches are coloured on the map (orange from 50 % density, red
+  from 75 %, dark red from 90 %, as in the simple traffic layer), from the traffic the routing uses.
 - **Search and shown time agree:** the route search minimises the traffic-adjusted time, and the card shows that
   time with "Traffic adds about N min to this route".
 - **Rules still hold:** restriction penalties never count as time, and traffic never lifts a one-way, U-turn or
