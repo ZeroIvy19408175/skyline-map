@@ -1,5 +1,5 @@
 import { platformFace } from './platform-faces';
-import { interval, boardingPlan, dwellFor, stockHop, type TimedService } from './service-timetable';
+import { interval, boardingPlan, modeBoardingPlan, dwellFor, stockHop, type TimedService } from './service-timetable';
 import { serviceDirection } from './service-direction';
 // Directions engine: builds walk / bike / drive graphs from road segments and
 // a transit graph from the game's lines, then runs Dijkstra. Runs in the worker.
@@ -1359,7 +1359,7 @@ export class Router {
         // waiting, plus a transfer penalty after the first ride so it doesn't hop lines for tiny gains
         let lastAlight = -1, alightedAt=0; for (let q = prev[u]; q !== -1; q = prev[q]) if (q >= N) { const li = lineOf(q); lastAlight = this.lines[li].stops[q-offs[li]]; alightedAt=dist[q]-dwellFor(this.lines[li]); break; } const rode = lastAlight >= 0;
         for (const { st, extra } of boardAt.get(u) ?? []) { const li = lineOf(st), k=st-offs[li], l=this.lines[li];
-          const {walk:transfer,wait}=boardingPlan(clock+d+extra,rode?clock+alightedAt:null,lastAlight,l.stops[k],offset[li][k],interval(l));
+          const {walk:transfer,wait}=modeBoardingPlan(clock+d+extra,rode?clock+alightedAt:null,lastAlight,l.stops[k],offset[li][k],l);
           relax(u, st, extra+transfer+wait+(rode?Math.max(0,(o.transferPenalty??0)-transfer):0)+(o.linePenalty?.get(li)??0)); }
       } else {
         const li = lineOf(u), l = this.lines[li], k = u - offs[li];
@@ -1451,7 +1451,7 @@ export class Router {
       if(leg.kind==='ride' && leg.line){
         const li=this.lines.findIndex(l=>l.id===leg.line!.id), k=leg.hopIndices?.[0]??0;
         if(li>=0 && !leg.through){
-          const plan=boardingPlan(at,lastStop===undefined?null:lastArrival,lastStop??-1,leg.stopIds?.[0]??-1,offset[li][k],interval(this.lines[li]));
+          const plan=modeBoardingPlan(at,lastStop===undefined?null:lastArrival,lastStop??-1,leg.stopIds?.[0]??-1,offset[li][k],this.lines[li]);
           leg.transferWalk=plan.walk;leg.wait=plan.wait;leg.departure=plan.departure;leg.time=plan.walk+plan.wait+(leg.ride??0);
         }else{const plan=boardingPlan(at,null,-1,-1,0,1,leg.onboardDwell??0);leg.wait=0;leg.transferWalk=0;leg.departure=plan.departure;}
         lastStop=leg.stopIds?.at(-1);

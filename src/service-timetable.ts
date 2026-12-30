@@ -17,6 +17,14 @@ export function boardingPlan(clock:number,arrival:number|null,from:number,to:num
  const ready=clock+walk,departure=nextDeparture(ready,offset,period);
  return {departure,walk,wait:departure-ready,onboardDwell:0};
 }
+/** Rail timetable phases are modeled; other modes have only a mean wait in the export.
+ * Do not infer bus/ferry departure phase from approximate map geometry. */
+export function modeBoardingPlan(clock:number,arrival:number|null,from:number,to:number,offset:number,line:{name:string;mode:string}) {
+  if (line.mode==='metro'||line.mode==='train') return boardingPlan(clock,arrival,from,to,offset,interval(line));
+  const walk=arrival===null?0:Math.max(0,arrival+transferSeconds(from,to)-clock);
+  const wait=modeParams(line.mode).wait;
+  return {departure:clock+walk+wait,walk,wait,onboardDwell:0};
+}
 export interface TimedService {id:number;name:string;mode:string;color:string;stops:number[];names:string[];offsets:number[];interval:number;headsigns?:Record<number,{to?:string;via?:string}>;platformFaces?:(PlatformFace|undefined)[];loopDirection?:'Clockwise'|'Counter-clockwise'}
 export interface BoardCall {line:TimedService;stop:number;index:number;direction:string;terminal:boolean;via:boolean;departure:number}
 export function nextCalls(line:TimedService,index:number,clock:number,count=3):BoardCall[] {

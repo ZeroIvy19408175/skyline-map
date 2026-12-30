@@ -1,3 +1,4 @@
+import { modeBoardingPlan } from "../src/service-timetable";
 import assert from 'node:assert/strict';
 import { interval, nextDeparture, transferSeconds, stockHop, dwellFor, nextCalls, boardsFor, boardMarkup, boardingPlan, boardTime } from '../src/service-timetable';
 assert.equal(interval({name:'Chuo Line (Rapid)',mode:'train'}),180);
@@ -72,3 +73,9 @@ assert.equal(boardsFor([2],[{...pattern,name:'Tozai (Express)'}],0,serviceCtx)[0
 assert.equal(boardsFor([2],[{...pattern,name:'Tozai (Express)'}],0,null)[0].calls[0].grade,'Local');
 assert.equal(boardsFor([2],[{...pattern,name:'Yamanote Line (Counter-Clockwise)',loopDirection:'Clockwise'}],0,null)[0].calls[0].grade,'Clockwise');
 console.log('assigned service pattern and geometry loop direction override name; parentheses ignored');
+
+// A missing departure timetable cannot get an invented phase from approximate geometry.
+const bus={name:"BRT 4101",mode:"bus"};
+assert.equal(modeBoardingPlan(28800,null,-1,1,40,bus).wait,180);
+assert.equal(modeBoardingPlan(28800,null,-1,1,240,bus).wait,180);
+assert.equal(modeBoardingPlan(28860,28800,1,2,123,bus).walk,120);
