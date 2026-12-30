@@ -2,18 +2,20 @@
 
 **Google Maps for your Cities: Skylines city.** Open a [CSLMapView](https://steamcommunity.com/sharedfiles/filedetails/?id=845665815) export in the browser and get a real map with search, directions, an automatic metro map, travel-time maps and, if you add your save file, traffic, city stats and people on the move.
 
-**[Open the app →](https://skylinemap.app)** · **[Try the sample city →](https://skylinemap.app/?sample)**
+**[Upstream app →](https://skylinemap.app)** · **[Upstream sample (Seorang) →](https://skylinemap.app/?sample)** · **[Run this fork locally with Chikose →](#run-it-locally)**
 
-[![CI](https://github.com/hjun1052/skyline-map/actions/workflows/ci.yml/badge.svg)](https://github.com/hjun1052/skyline-map/actions/workflows/ci.yml)
+[![Upstream CI](https://github.com/hjun1052/skyline-map/actions/workflows/ci.yml/badge.svg)](https://github.com/hjun1052/skyline-map/actions/workflows/ci.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 
 ![Skyline Map showing a city with transit lines, stations and terrain](public/showcase/d-hero-1600.webp)
 
 ### Operator and through-running example
 
-This independent AGPL fork adds operator-specific tariffs, named physical lines and through-running sections. Choose **Try the sample city** to open Chikose, a large user-built demonstration city (internally exported as Sendai). The included operator assignments, physical track definitions and Japanese-yen tariffs are the city creator’s in-game configuration, not real-world tariffs. They can be edited in City pricing. The five demo operator marks are verified Wikimedia Commons images; [sources, licensing and non-affiliation notice](docs/chikose-logo-sources.md). The map export contains geometry and names only, not the game save, workshop assets, or third-party departure-board artwork. This large city may require more browser memory than Seorang, the existing CI fixture.
+This independent AGPL fork of [hjun1052/skyline-map](https://github.com/hjun1052/skyline-map) adds operator-specific tariffs, named physical lines and through-running sections. It is distributed as source and is not deployed at skylinemap.app; the links and badge above refer to the upstream project. In a locally running copy of this fork, choose **Try the sample city** to open Chikose, a large user-built demonstration city (internally exported as Sendai). The included operator assignments, physical track definitions and Japanese-yen tariffs are the city creator’s in-game configuration, not real-world tariffs. They can be edited in City pricing. The five demo operator marks are verified Wikimedia Commons images; [sources, licensing and non-affiliation notice](docs/chikose-logo-sources.md). The map export contains geometry and names only, not the game save, workshop assets, or third-party departure-board artwork. This large city may require more browser memory than Seorang, the existing CI fixture.
 
 ## What it does
+
+The screenshots, showcase and gallery links below come from the upstream project. Its online account and sharing services are not deployed by this fork.
 
 [![City flow: everyone on the move in a city, one dot per person, coloured by how they travel](public/showcase/flow-poster.webp)](https://skylinemap.app/showcase#flow)
 
@@ -47,13 +49,13 @@ Everything runs in the browser. Map and save files are read on the visitor's own
 You need Node.js 20.19+ or 22.12+ (CI uses Node 24).
 
 ```bash
-git clone https://github.com/hjun1052/skyline-map.git
+git clone --branch feature/operator-lines-and-fares-public https://github.com/ZeroIvy19408175/skyline-map.git
 cd skyline-map
 npm ci
 npm run dev
 ```
 
-Open the address Vite prints and click **Try the sample city**, or choose or drop your own `.cslmap` file.
+Open the address Vite prints and click **Try the sample city** to load Chikose, or append `/?sample` to the local server address. You can also choose or drop your own `.cslmap` file.
 
 The dev server also lists the exports in your CSLMapView folder on the start screen. On macOS it looks in `~/Library/Application Support/Steam/steamapps/common/Cities_Skylines/CSLMapView`; set `CSLMAP_DIR=/path/to/folder` to use another folder.
 
@@ -65,7 +67,7 @@ The dev server also lists the exports in your CSLMapView folder on the start scr
 | `npm run local` | Serve the production build and find the models of your own game for street view (below) |
 | `npm run check` | Geometry, transit-time, pricing and file-finder self-checks |
 | `npm run check:i18n` | Checks all supported translations and their placeholders |
-| `npm run check:data` | Runs 16 data checks (routing, transit, tolls, districts, reach…) on the sample city |
+| `npm run check:data` | Runs 16 data checks (routing, transit, tolls, districts, reach…) on the original Seorang CI fixture |
 | `npm run check:<name> [files…]` | Runs one data check on your own exports (see [docs/architecture.md](docs/architecture.md)) |
 | `npm run check:street` | Street view geometry and the local model server |
 | `npm run check:sim` | Save-file checks; needs real saves and exports on your computer, so it doesn't run in CI |
@@ -110,10 +112,12 @@ cd desktop && npm ci && npm start
 | `local/` | Reads the game's own model files, in the browser or for `npm run local` |
 | `tools/` | Check scripts and the blog generator |
 | `docs/` | How features work ([architecture.md](docs/architecture.md)), save-file data ([sim-data.md](docs/sim-data.md)) and research notes |
-| `public/` | Static files: icons, fonts, showcase screenshots and the sample city |
+| `public/` | Static files: icons, fonts, upstream showcase screenshots, the Seorang CI fixture and the Chikose demo |
 | `blog/`, `showcase.html`, `privacy.html` | Extra pages built alongside the app |
 
 ## Contributing
+
+The contribution, issue, Discord and gallery links below refer to the upstream project, not this fork.
 
 Questions, or a map to show? [Chat with us on Discord](https://discord.gg/SjQvVB7Eb8).
 
@@ -133,7 +137,8 @@ To report a security problem, follow [SECURITY.md](SECURITY.md) instead of openi
 - Map exports come from the [CSLMapView](https://steamcommunity.com/sharedfiles/filedetails/?id=845665815) mod. Its original web viewer inspired the format knowledge; no code from it is used.
 - Rendering by [MapLibre GL JS](https://maplibre.org/). Font: [Pretendard](https://github.com/orioncactus/pretendard) (SIL OFL 1.1).
 - Lane-arrow rules follow [TM:PE](https://github.com/CitiesSkylinesMods/TMPE)'s behaviour.
-- The sample city is the maintainer's own city, with labels translated to English.
+- Seorang, the upstream sample and CI fixture, is the upstream maintainer's own city, with labels translated to English.
+- Chikose, the fork’s demonstration city and in-game pricing configuration, was created by the fork’s owner (ZeroIvy19408175). See [operator icon sources](docs/chikose-logo-sources.md).
 - Russian translation by [craftersmine](https://github.com/craftersmine).
 
 Cities: Skylines is a trademark of Paradox Interactive. This project is not affiliated with Paradox Interactive or Colossal Order.
