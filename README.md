@@ -11,7 +11,7 @@
 
 ### Operator and through-running example
 
-This independent AGPL fork adds operator-specific tariffs, named physical lines and through-running sections. Choose **Try the sample city** to open Chikose, a large user-built demonstration city (internally exported as Sendai). The included operator assignments, physical track definitions and Japanese-yen tariffs are the city creator’s in-game configuration, not real-world tariffs. They can be edited in City pricing. Imported operator logos are omitted. The map export contains geometry and names only, not the game save, workshop assets, or third-party departure-board artwork. This large city may require more browser memory than Seorang, the existing CI fixture.
+This independent AGPL fork adds operator-specific tariffs, named physical lines and through-running sections. Choose **Try the sample city** to open Chikose, a large user-built demonstration city (internally exported as Sendai). The included operator assignments, physical track definitions and Japanese-yen tariffs are the city creator’s in-game configuration, not real-world tariffs. They can be edited in City pricing. The five demo operator marks are verified Wikimedia Commons images; [sources, licensing and non-affiliation notice](docs/chikose-logo-sources.md). The map export contains geometry and names only, not the game save, workshop assets, or third-party departure-board artwork. This large city may require more browser memory than Seorang, the existing CI fixture.
 
 ## What it does
 
