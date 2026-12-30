@@ -10,7 +10,7 @@ export interface StyleOptions { theme: Theme; terrain: boolean; transit: boolean
   /** grey highways and main roads instead of yellow and orange (Layers menu) */
   neutralRoads?: boolean;
   /** pictures from above over the map's own areas, roads and buildings (street/satellite.ts) */
-  satellite?: boolean; selectedTransitLines?: number[] }
+  satellite?: boolean; selectedTransitLines?: number[]; selectedTransitDefinition?: string }
 
 type E = ExpressionSpecification;
 
@@ -105,7 +105,7 @@ export function buildStyle(o: StyleOptions, fontBase: string): StyleSpecificatio
   const font = (w: 'Regular' | 'Medium' | 'SemiBold' | 'Bold') => [`Pretendard ${w}`];
   const vis = (on: boolean) => (on ? 'visible' : 'none') as 'visible' | 'none';
   const lbl = vis(o.labels);
-  const selectedTransit = o.selectedTransitLines?.length ? ['in', ['get', 'line'], ['literal', o.selectedTransitLines]] as E : null;
+  const selectedTransit = o.selectedTransitDefinition ? ['==',['get','definitionId'],o.selectedTransitDefinition] as unknown as E : o.selectedTransitLines?.length ? ['any', ['in', ['get', 'line'], ['literal', o.selectedTransitLines]], ...o.selectedTransitLines.map(id=>['in','|'+id+'|',['coalesce',['get','members'],'']])] as unknown as E : null;
   const transitWidth = (bus: number, rail: number): E => selectedTransit ? ['case', selectedTransit, ['match', ['get', 'mode'], 'bus', bus * 2, rail * 2], ['match', ['get', 'mode'], 'bus', bus, rail]] as E : ['match', ['get', 'mode'], 'bus', bus, rail] as E;
   const transitWidths = (widths: [number, number, number, number, number, number]): E => ['interpolate', ['linear'], ['zoom'], 11, transitWidth(widths[0], widths[1]), 15, transitWidth(widths[2], widths[3]), 18, transitWidth(widths[4], widths[5])] as E;
   const transitSort: E = selectedTransit ? ['case', selectedTransit, 2, ['match', ['get', 'mode'], 'bus', 0, 1]] as E : ['match', ['get', 'mode'], 'bus', 0, 1] as E;
@@ -374,14 +374,17 @@ export function buildStyle(o: StyleOptions, fontBase: string): StyleSpecificatio
       // last in the list = placed first, so stations win label collisions (as on Google Maps)
       id: 'station', type: 'symbol', source: 'places', filter: ['==', ['get', 'kind'], 'station'], minzoom: 11.5,
       layout: {
-        visibility: vis(o.labels && o.transit), 'icon-image': ['case', ['>', ['get', 'nlines'], 1], ['concat', 'st-x-', ['get', 'poi']], ['concat', 'st-', ['get', 'poi'], '-', ['get', 'color']]], 'icon-size': ['interpolate', ['linear'], ['zoom'], 11.5, 0.7, 14, 0.9, 17, 1.05],
+        visibility: vis(o.labels && o.transit),
+        'icon-image': ['case', ['has', 'operatorBadge'], ['get', 'operatorBadge'], ['>', ['get', 'nlines'], 1], ['concat', 'st-x-', ['get', 'poi']], ['concat', 'st-', ['get', 'poi'], '-', ['get', 'color']]],
+        'icon-anchor': ['case', ['has', 'operatorBadge'], 'right', 'center'],
+        'icon-size': ['interpolate', ['linear'], ['zoom'], 11.5, 0.7, 14, 0.9, 17, 1.05],
         'text-field': ['step', ['zoom'], ['case', ['<=', ['get', 'rank'], 1], ['get', 'name'], ''], 13, ['case', ['<=', ['get', 'rank'], 2], ['get', 'name'], ''], 14.5, ['get', 'name']],
         'text-font': font('SemiBold'), 'text-size': ['interpolate', ['linear'], ['zoom'], 12, 11.5, 15, 13, 18, 15],
-        'text-variable-anchor-offset': ['literal', ['top', [0, 1.05], 'bottom', [0, -1.05], 'right', [-1.15, 0], 'left', [1.15, 0], 'top-left', [0.8, 0.8], 'top-right', [-0.8, 0.8]]],
+        'text-variable-anchor-offset': ['case', ['has', 'operatorBadge'], ['literal', ['left', [0.25, 0]]], ['literal', ['top', [0, 1.05], 'bottom', [0, -1.05], 'right', [-1.15, 0], 'left', [1.15, 0], 'top-left', [0.8, 0.8], 'top-right', [-0.8, 0.8]]]],
         'text-justify': 'auto', 'text-max-width': 10, 'text-optional': true, 'text-padding': 1,
         'symbol-sort-key': ['get', 'rank'], 'icon-padding': 1,
       },
-      paint: { 'text-color': p.station, 'text-halo-color': p.halo, 'text-halo-width': 2, 'text-halo-blur': 0.3 },
+      paint: { 'icon-opacity': 1, 'text-color': p.station, 'text-halo-color': p.halo, 'text-halo-width': 2, 'text-halo-blur': 0.3 },
     } as LayerSpecification,
   ];
 

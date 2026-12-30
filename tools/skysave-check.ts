@@ -62,7 +62,7 @@ const sim = {
   roadFacts: new Map([[7, { prefab: 'Basic Road', lanes: 2, speed: 40, oneway: false, bike: false }]]),
   prefabs: new Map([[7, { name: 'Basic Road', lanes: 2 }]]),
 };
-const context = { format: 'skyline-atlas-context', schema: 1, city: 'Testville', updated: '2026-11-16T10:00:00Z', tollDefault: 3100 };
+const context = { throughLinks: [{ from: { id: 4, name: 'Line', mode: 'train' }, to: { id: 8, name: 'Other', mode: 'train' }, fromStop: 1, joinStop: 2, toStop: 3 }], serviceGroups: [{ id: 'svc-1', name: 'Main' }], serviceLines: [{ ref: { id: 4, name: 'Line', mode: 'train' }, groupId: 'svc-1', pattern: 'local', destination: 'Terminal' }], operators: [{ id: 'rail', name: 'Rail', rule: { base: 100, includedKm: 5, tiers: [] } }], operatorLines: [{ ref: { id: 4, name: 'Line', mode: 'train' }, operatorId: 'rail' }], format: 'skyline-atlas-context', schema: 1, city: 'Testville', updated: '2026-11-16T10:00:00Z', tollDefault: 3100 };
 
 async function unit() {
   console.log('format');

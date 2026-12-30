@@ -2,6 +2,9 @@ import { parseShield } from './shields';
 import { swappedSides } from './sides';
 import { tone } from './schematic-render';
 import type { SchemInput } from './schematic';
+import { suggestServices, type ServiceSuggestion } from './service-groups';
+import type { ThroughCandidate } from './through';
+import type { RailStation } from './physical-lines';
 import type { CityData, CSeg, CSegType, CBuilding, Vec3 } from './parse';
 import type { OneWayResult } from './oneway';
 import { shapeOf, standing, type Shapes } from './shapes';
@@ -23,7 +26,11 @@ export interface BuiltCity {
     source?: { format: 'vellummap' | 'cmm' | 'cs2' | 'save'; producer: string; lanes: boolean; exactDistricts: boolean; /** routing runs on estimated lanes: every route is approximate */ approxRoutes?: boolean; guessed?: { roads: number; buildings: number }; /** areas called by their number, as the game's name for them isn't in a save */ unnamed?: { n: number; like: string } };
     stats: Record<string, number>;
     /** metres above the sea */ elevation: { min: number; max: number };
-    lines: { id: number; name: string; type: string; color: string; stops: number; bbox: [number, number, number, number] | null; stopNames?: string[]; shape?: 'both' | 'loop'; /** part of the path is rebuilt from the network, not exported (.cmm) */ estimated?: true }[];
+    serviceSuggestions?: ServiceSuggestion[];
+    throughCandidates?: ThroughCandidate[];
+    privateWeld?: import('./chikose-weld').WeldOverlay;
+    timetable?: import('./service-timetable').TimedService[]; physicalStations?: RailStation[]; stationServices?: [number, number[]][];
+    lines: { id: number; name: string; type: string; color: string; stops: number; bbox: [number, number, number, number] | null; stopNames?: string[]; serviceStopNames?: string[]; shape?: 'both' | 'loop'; /** part of the path is rebuilt from the network, not exported (.cmm) */ estimated?: true }[];
   };
   sources: Record<string, FC>;
   dem: { surface: Float32Array; size: number; sea: number };
@@ -669,7 +676,10 @@ export function buildCity(city: CityData, progress: (msg: string) => void = () =
       const { users: all, swapped } = besides[+onRoad(tr.id)], users = all.get(id)!;
       const offset = (users.indexOf(tr.id) - (users.length - 1) / 2) * (swapped.has(id) ? -1 : 1);
       for (const p of s.pts) { bb = [Math.min(bb[0], p.x), Math.min(bb[1], p.z), Math.max(bb[2], p.x), Math.max(bb[3], p.z)]; }
-      transit.push({ type: 'Feature', properties: { line: tr.id, seg: id, name: tr.name, mode, color, tone: tone(color), offset, n: users.length, underground: /Tunnel/i.test(s.name) || (city.nodes.get(s.sn)?.ug ?? false) ? 1 : 0, ...(estOnly.get(tr.id)?.has(id) ? { est: 1 } : {}) }, geometry: { type: 'LineString', coordinates: s.pts.map(ll) } });
+      const start=city.nodes.get(s.sn),end=city.nodes.get(s.en),first=s.pts[0],last=s.pts.at(-1)!;
+      const dist=(p:Vec3,q:Vec3)=>Math.hypot(p.x-q.x,p.z-q.z);
+      const trackReverse=!!start&&!!end&&dist(first,start)+dist(last,end)>dist(first,end)+dist(last,start);
+      transit.push({ type: 'Feature', properties: { line: tr.id, seg: id, trackReverse, name: tr.name, mode, color, tone: tone(color), offset, n: users.length, underground: /Tunnel/i.test(s.name) || (city.nodes.get(s.sn)?.ug ?? false) ? 1 : 0, ...(estOnly.get(tr.id)?.has(id) ? { est: 1 } : {}) }, geometry: { type: 'LineString', coordinates: s.pts.map(ll) } });
     }
     const valid = bb[0] !== Infinity;
     const sw = valid ? toLngLat(bb[0], bb[1]) : null, ne = valid ? toLngLat(bb[2], bb[3]) : null;
@@ -769,7 +779,7 @@ export function buildCity(city: CityData, progress: (msg: string) => void = () =
         if (ok) { const st = (t + n / 2) % n; route = Array.from({ length: n / 2 + 1 }, (_, i) => seq[(st + i) % n]); shape = 'both'; break; }
       }
     }
-    l.stopNames = route; l.shape = shape;
+    l.stopNames = route; l.serviceStopNames = tr.stops.map((sid) => stopName.get(sid) ?? ''); l.shape = shape;
   }
   for (const b of busStops) {
     const lines = [...b.lines].map((id) => trById.get(id)!.name).join(' · ');
@@ -800,6 +810,14 @@ export function buildCity(city: CityData, progress: (msg: string) => void = () =
     }
     schem.lines.push({ id: tr.id, name: tr.name, color: hex(tr.color), mode, stations: seq, stopIds: tr.stops.filter((x) => city.nodes.has(x)) });
   }
+
+  const serviceSegments = new Map<number, Set<number>>();
+  for (const f of transit) {
+    const line = Number(f.properties.line), seg = Number(f.properties.seg);
+    if (f.properties.est || !Number.isFinite(seg)) continue;
+    const segs = serviceSegments.get(line) ?? new Set<number>(); segs.add(seg); serviceSegments.set(line, segs);
+  }
+  const serviceSuggestions = suggestServices(schem.lines.map((l) => ({ ...l, segments: serviceSegments.get(l.id) ?? new Set() })));
 
   // ------------------------------------------------------------ water
   progress('Tracing coastlines');
@@ -886,7 +904,7 @@ export function buildCity(city: CityData, progress: (msg: string) => void = () =
   stats.districts = city.districts.length; stats.nodes = city.nodes.size;
 
   return {
-    meta: { name: city.name, generated: city.generated, bounds: [toLngLat(-HALF, -HALF), toLngLat(HALF, HALF)], stats, elevation: { min: emin - city.seaLevel, max: emax - city.seaLevel }, lines,
+    meta: { name: city.name, generated: city.generated, bounds: [toLngLat(-HALF, -HALF), toLngLat(HALF, HALF)], stats, elevation: { min: emin - city.seaLevel, max: emax - city.seaLevel }, lines, serviceSuggestions,
       ...(city.extras ? { source: { format: city.extras.source, producer: city.extras.producer, lanes: city.extras.caps.lanes, exactDistricts: !!city.extras.districtGrid, guessed: city.extras.guessed, unnamed: unnamed(city) } } : {}) },
     sources: { land: fc(land), water: fc(water), lots: fc(lots), buildings: fc(blds), roads: fc(roads), rails: fc(rails), transit: fc(transit), places: fc(places), roadLabels: fc(roadLabels), grid: fc(grid), districts: fc(districtFeats) },
     dem: { surface: T.surface, size: n, sea: city.seaLevel },

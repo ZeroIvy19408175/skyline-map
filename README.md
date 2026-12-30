@@ -9,13 +9,17 @@
 
 ![Skyline Map showing a city with transit lines, stations and terrain](public/showcase/d-hero-1600.webp)
 
+### Operator and through-running example
+
+This independent AGPL fork adds operator-specific tariffs, named physical lines and through-running sections. Choose **Try the sample city** to open Chikose, a large user-built demonstration city (internally exported as Sendai). The included operator assignments, physical track definitions and Japanese-yen tariffs are the city creator’s in-game configuration, not real-world tariffs. They can be edited in City pricing. Imported operator logos are omitted. The map export contains geometry and names only, not the game save, workshop assets, or third-party departure-board artwork. This large city may require more browser memory than Seorang, the existing CI fixture.
+
 ## What it does
 
 [![City flow: everyone on the move in a city, one dot per person, coloured by how they travel](public/showcase/flow-poster.webp)](https://skylinemap.app/showcase#flow)
 
 - **A real map:** roads at their true width, buildings and lots, water, forests, terrain and labels, in Default, Terrain and Night styles, with 3D buildings.
 - **Search and info panels:** stations, districts, roads, buildings and lines.
-- **Directions:** by car, transit, walking and bike, with alternatives, turn-by-turn steps, transfers, tolls and fares.
+- **Directions:** by car, transit, walking and bike, with alternatives, turn-by-turn steps, transfers, tolls and fares. Define named transit operators and their own distance fares, or use the existing per-mode and per-line pricing.
 - **Navigation simulation:** drive a car route virtually with a tilted follow camera, turn-by-turn banner, optional voice guidance (English, Korean, Russian or Simplified Chinese, depending on device voices) and playback controls. With a matched save: traffic colours on the route, "+N min" callouts on sustained traffic, and the traffic lights and stop/yield signs facing you at each junction.
 - **Transit map:** a metro-style schematic drawn automatically from your lines.
 - **Travel range:** Areas reachable in 15, 30, 45 or 60 minutes.

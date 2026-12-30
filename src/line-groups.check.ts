@@ -51,3 +51,47 @@ assert.deepEqual(guest.toShare(from), [], 'and by an owner who updates the link'
 mem.clear(); await guest.attach(city(ls));
 assert.deepEqual(guest.toShare(from), from, 'a browser that never grouped anything keeps what the link has');
 console.log('line group checks passed');
+
+// Unified definition: same named overlapping group/corridor is one line; overlapping
+// differently named corridors remain separate and do not connect vehicle paths.
+const {sanitizeContext,definitionRefs}=await import('./context');
+const path=[{id:55,a:100,b:101,from:0,to:1}];
+const refs=[{id:1,name:'a',mode:'metro'},{id:2,name:'b',mode:'metro'}];
+const member=(r:typeof refs[number])=>({key:'m'+r.id,ref:r,enabled:true,grade:'Rapid',stations:[100,101],pieces:[{hop:0,piece:0,slice:path[0]}]});
+const corridor={id:'corridor',name:'Line A',mode:'metro' as const,operatorId:'company',color:'#112233',path,members:refs.map(member)};
+const other={...corridor,id:'other',name:'Line B'};
+const legacy={format:'skyline-atlas-context',city:'X',operators:[{id:'company',name:'Company',rule:null}],groups:[{name:'Line A',lines:refs},{name:'Other group',lines:[{id:3,name:'c',mode:'metro'},{id:4,name:'d',mode:'metro'}]}],physicalLines:[corridor,other]};
+const normalized=sanitizeContext(legacy,'X');
+assert.equal(normalized.lineDefinitions!.length,3);
+const one=normalized.lineDefinitions!.find(d=>d.id==='corridor')!;
+assert.equal(one.lines.length,2);assert.equal(one.corridor?.operatorId,'company');assert.deepEqual(one.corridor?.members,corridor.members);
+assert.equal(normalized.lineDefinitions!.find(d=>d.id==='other')?.lines.length,0);
+assert.equal(normalized.lineDefinitions!.filter(d=>d.name==='Line A').length,1);
+assert.equal(normalized.throughLinks.length,0,'group/corridor membership cannot create through rides');
+assert.deepEqual(sanitizeContext(JSON.parse(JSON.stringify(normalized)),'X').lineDefinitions, normalized.lineDefinitions, 'idempotent migration');
+assert.deepEqual(definitionRefs(one).map(r=>r.id),[1,2]);
+mem.clear(); const unified=createContextStore();await unified.attach(city(ls));unified.importJson(JSON.stringify(legacy));
+assert.equal(unified.groups.length,3);assert.equal(unified.groupsOf(1).length,2);
+assert.equal(unified.groupOf(1)?.id,'corridor');
+assert.deepEqual(unified.toShare()?.map(g=>g.name),['Line A','Other group']);
+const editedPath=[{...path[0],to:0.9}];
+await unified.saveDefinition({id:'corridor',name:'Line A revised',ids:[1,2],corridor:{...corridor,path:editedPath}},'test');
+assert.deepEqual(unified.definitionById('corridor')?.corridor?.path,editedPath);
+assert.equal(unified.groupOf(1)?.name,'Line A revised');
+assert.equal(unified.ctx!.physicalLines.find(p=>p.id==='corridor')?.name,'Line A revised');
+assert.equal(unified.groupsOf(1).length,2);
+await unified.removeDefinition('other');
+assert.equal(unified.groupsOf(1).length,1);
+assert.equal(unified.ctx!.physicalLines.length,1);
+await unified.saveDefinition({name:'Line A revised',ids:[1,2]},'test');
+assert.equal(unified.definitions.filter(d=>d.name==='Line A revised').length,1);
+assert.deepEqual(unified.definitionById('corridor')?.corridor?.path,editedPath);
+assert.equal(unified.ctx!.throughLinks.length,0);
+console.log('unified line definition migration, overlap, editing and sharing checks passed');
+
+const {definitionColorOptions}=await import('./transit-strokes');
+const paletteLines=[{id:1,name:'a',color:'#112233'},{id:2,name:'b',color:'#112233'},{id:3,name:'c',color:'#456789'},{id:4,name:'not assigned',color:'#ff0000'}];
+assert.deepEqual(definitionColorOptions(paletteLines,[1,2,3,3]).map(o=>o.color),['#112233','#456789']);
+assert.deepEqual(definitionColorOptions(paletteLines,[]),[]);
+assert.deepEqual(definitionColorOptions(paletteLines,[2]).map(o=>o.color),['#112233']);
+console.log('selected member colour palette excludes unrelated routes and deduplicates colours');

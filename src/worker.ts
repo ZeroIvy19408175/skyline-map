@@ -31,8 +31,11 @@ import { inWords, isCrp, readSaveMap, type AssetNames } from './savemap';
 import type { Found } from './street/folder';
 import { readVellummap, vellumToCity, vellumIdentities, isZip, FormatError } from './vellummap';
 import { isCmm, cmmIdentities, readCmm } from './cmm';
+import { PhysicalNetwork, RAIL_MODES } from './physical-lines';
+import { overlayChikoseServices, satPhysicalFallback } from './chikose-weld';
 
 let router: Router | null = null;
+let physical: PhysicalNetwork | null = null;
 let closures: ReturnType<typeof createClosures> | null = null;
 /** a map without lanes (.vellummap): what rebuilding the router needs when a save names the real prefabs (see 'sim') */
 let vellumCtx: { cat: LaneCatalog; routingCopy: typeof import('./lane-infer')['routingCopy']; est: ReturnType<typeof import('./lane-infer')['routingCopy']>;
@@ -107,7 +110,7 @@ self.onmessage = async (e: MessageEvent) => {
       // runs on that separate copy, and the map takes only each road's drawn class and width from it, so the map, records
       // and road panels keep showing what the file holds. If it fails (a stale page after a deploy, odd data) the map still
       // opens as before, with directions off.
-      const shown = inWords(city);
+      const shown = inWords(overlayChikoseServices(city));
       let est: Awaited<ReturnType<typeof import('./lane-infer')['routingCopy']>> | null = null;
       if (city.extras && !city.extras.caps.lanes) {
         try {
@@ -129,9 +132,11 @@ self.onmessage = async (e: MessageEvent) => {
       // a record that throws must not stop the city from opening
       try { built.discoveries = discover(shown, built); } catch (err) { console.warn('[atlas] discoveries failed', err); built.discoveries = null; }
       progress('Preparing directions', 94);
-      const rCity = est?.city ?? shown, rOneway = est?.oneway ?? oneway, rTolls = est?.tolls ?? tolls;
+      const rCity = est ? overlayChikoseServices(est.city) : shown, rOneway = est?.oneway ?? oneway, rTolls = est?.tolls ?? tolls;
       if (est && built.meta.source) built.meta.source.approxRoutes = true;
       router = new Router(rCity, built.stopNames ?? new Map(), rOneway, rTolls);
+      try { physical = new PhysicalNetwork(shown, built.schem, built.stopNames); built.meta.physicalStations = physical.stations; }
+      catch (err) { physical = null; console.warn('[atlas] physical lines unavailable', err); }
       closures = createClosures(rCity, router, segInfoFrom(built, est?.roads), built.stopNames ?? new Map());
       if (vellumCtx) {
         // kept for rebuilding the router on a matched save: stop names and the closable roads and rails (not the whole map)
@@ -143,6 +148,14 @@ self.onmessage = async (e: MessageEvent) => {
       if (now) { const of = (k: keyof (typeof now.vehicles)[number]) => now.vehicles.map((v) => v[k]); built.now = { ...now, trips: [] }; built.areas = areasOfNow(now, buildingCentres(city)); built.arrivals = router.arrivals({ line: of('line'), stop: of('stop'), x: of('x'), z: of('z'), riders: of('riders') }); }
       delete built.stopNames;
       schemInput = built.schem ?? null; schemCache.clear();
+      const stopServices = new Map<number, Set<number>>();
+      for (const line of schemInput?.lines ?? []) for (const sid of line.stopIds) {
+        const set = stopServices.get(sid) ?? new Set<number>(); set.add(line.id); stopServices.set(sid, set);
+      }
+      if(shown.privateWeld)built.meta.privateWeld={...shown.privateWeld,satFallback:physical?satPhysicalFallback(shown.privateWeld,physical.runs):undefined};
+      built.meta.throughCandidates = router.throughCandidates();
+      built.meta.timetable = router.timetable();
+      built.meta.stationServices = [...stopServices].map(([id, lines]) => [id, [...lines]]);
       delete built.schem;
       // from here on this is the open city: had it failed above, the page would still show the one before
       lastHeight = { h: city.seaLevel ? city.height.map((v) => v - city.seaLevel) : city.height, size: city.terrainSize };
@@ -151,11 +164,21 @@ self.onmessage = async (e: MessageEvent) => {
       const df = built.districtField;
       drawnWays = new Map([...oneway.dir].filter(([id]) => oneway.source.get(id) !== 'prior'));
       self.postMessage({ type: 'city', city: built, kept }, { transfer: [built.dem.surface.buffer, ...(df ? [df.l1.buffer, df.d1.buffer, df.l2.buffer, df.d2.buffer, df.land.buffer] : [])] });
+    } else if (msg.type === 'physicalCandidates' || msg.type === 'physicalInspect' || msg.type === 'physicalPick' || msg.type === 'physicalRun') {
+      try {
+        const mode = RAIL_MODES.find((m) => m === msg.mode);
+        const candidates = physical && mode ? msg.type === 'physicalCandidates' && Array.isArray(msg.anchors) ? physical.candidates(mode, msg.anchors) :
+          msg.type === 'physicalInspect' && Array.isArray(msg.path) ? [physical.inspect(mode, msg.path)].filter(Boolean) : undefined : undefined;
+        const anchor = physical && mode && msg.type === 'physicalPick' && Array.isArray(msg.point) ? physical.pick(mode, msg.point) : null;
+        const geometry = physical && msg.type === 'physicalRun' && Number.isSafeInteger(msg.run) ? physical.runGeometry(msg.run) : undefined;
+        self.postMessage({ type: 'physicalResult', id: msg.id, action: msg.type, candidates, anchor, geometry });
+      } catch { self.postMessage({ type: 'physicalResult', id: msg.id, action: msg.type, error: true }); }
     } else if (msg.type === 'route') {
       // a trip through stops (points: start, stops…, destination) or, as before, just from and to
       const routes = !router ? [] : Array.isArray(msg.points) && msg.points.length > 2
         ? router.routeVia(msg.points, msg.mode, { avoidTolls: !!msg.avoidTolls, avoidHighways: !!msg.avoidHighways, segs: msg.segs, labels: msg.labels })
-        : router.route(msg.from, msg.to, msg.mode, { avoidTolls: !!msg.avoidTolls, avoidHighways: !!msg.avoidHighways, fromSeg: msg.fromSeg, toSeg: msg.toSeg });
+        : router.route(msg.from, msg.to, msg.mode, { avoidTolls: !!msg.avoidTolls, avoidHighways: !!msg.avoidHighways, fromSeg: msg.fromSeg, toSeg: msg.toSeg, depart: msg.depart });
+      if (physical) for (const r of routes) for (const l of r.legs) if (l.kind === 'ride' && l.line && l.hopIndices) l.physicalPieces = physical.ridePieces(l.line.id, l.hopIndices);
       const lp = lastPeople && lastPeople.city === lastCity ? lastPeople : null;
       if (lp?.people.locals) {
         lp.hops ??= new Map(lp.city.segs.filter((s) => s.path).map((s) => [s.sn + ',' + s.en, s.id]));

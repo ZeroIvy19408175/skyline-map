@@ -1,3 +1,6 @@
+import {continuousRides,rideBadge,rideTimeline} from './ride-display';
+import {corridorColor} from './transit-strokes';
+import { operatingClock, boardTime, boardsFor, boardTrackSections } from './service-timetable';
 import * as maplibregl from 'maplibre-gl';
 import type { Map as MLMap, GeoJSONSource } from 'maplibre-gl';
 import type { BuiltCity, SearchEntry } from './build';
@@ -8,7 +11,7 @@ import { bottomSheet, isPhone } from './sheet';
 import { t, tn, locale, applyStatic, fmtFixed } from './i18n';
 import { fmtDist, onUnits } from './units';
 import { trafficColor } from './sim/traffic';
-import type { ContextStore, TollCost, FareCost } from './context-ui';
+import { type ContextStore, type TollCost, type FareCost } from './context-ui';
 
 type LL = [number, number];
 /** an end of the trip; `seg`: the road segment drawn on top where the user clicked to set it, if they clicked a road */
@@ -33,6 +36,11 @@ const SIM_ICON = '<path d="M12 2 4.5 20.3l.7.7L12 18l6.8 3 .7-.7z"/>';
 const canSimulate = (r: Route) => r.mode === 'drive' && !!r.legs[0]?.spans?.length;
 const simButton = (r: Route) => (canSimulate(r) ? `<button class="dc-sim" data-sim>${svg(SIM_ICON)}${t('Start simulation')}</button>` : '');
 const ARROW = '<path d="M12 21V8"/><path d="m6.5 12.5 5.5-5.5 5.5 5.5"/>';
+export function transitCountText(count: { transfers: number; changes: number; complete: boolean; known: boolean }) {
+  const changes = count.complete ? String(count.changes) : count.known && count.changes > 0 ? '≥ ' + count.changes : '—';
+  return t('Transfers: {n}', { n: count.transfers }) + ' · ' + t('Operator changes: {n}', { n: changes });
+}
+
 export function maneuverIcon(m: string): string {
   if (m === 'depart') return svg('<circle cx="12" cy="12" r="5" fill="none" stroke-width="2.4"/>', 'man');
   if (m === 'arrive') return svg('<path d="M12 2a7 7 0 0 0-7 7c0 5.3 7 13 7 13s7-7.7 7-13a7 7 0 0 0-7-7zm0 9.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z" stroke="none" fill="#ea4335"/>', 'man');
@@ -52,7 +60,7 @@ export interface DirectionsDeps {
   onOpen: () => void; onClose: () => void;
   /** user-supplied prices (tolls, fares, currency) */
   pricing: ContextStore;
-  editPricing: (tab: 'tolls' | 'fares', focus?: { line?: number; booth?: number }) => void;
+  editPricing: (tab: 'tolls' | 'fares' | 'operators', focus?: { line?: number; booth?: number; operator?: string }) => void;
   /** draw a transit route on the schematic transit map */
   showOnSchematic: (r: Route) => void;
   /** a matched save's traffic densities are loaded in the worker's router (see sim/traffic.ts) */
@@ -86,7 +94,7 @@ export function createDirections(d: DirectionsDeps) {
       <button type="button" class="dir-add">${svg('<path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z"/>')}<span data-i18n="Add stop">Add stop</span></button>
       <div class="dir-suggest" hidden></div>
     </div>
-    <div class="dir-options"><label><input type="checkbox" id="dirAvoidTolls" /> <span data-i18n="Avoid tolls">Avoid tolls</span></label><label><input type="checkbox" id="dirAvoidHighways" /> <span data-i18n="Avoid highways">Avoid highways</span></label><label id="dirTrafficRow" hidden title="Slows each road by how busy it was in your saved city" data-i18n-title="Slows each road by how busy it was in your saved city"><input type="checkbox" id="dirTraffic" /> <span data-i18n="Traffic-aware routing">Traffic-aware routing</span></label><label id="dirTrafficDirRow" class="dir-sub" hidden title="Estimated from the vehicles in your save" data-i18n-title="Estimated from the vehicles in your save"><input type="checkbox" id="dirTrafficDir" /> <span><span data-i18n="Traffic by direction">Traffic by direction</span> <span class="exp-tag" data-i18n="Experimental">Experimental</span></span></label><p class="dir-traffic-note" hidden data-i18n="Times estimated from the traffic in your save.">Times estimated from the traffic in your save.</p></div>
+    <label class="dir-time"><span data-i18n="Departure time">Departure time</span> <input type="time" id="dirDepart" value="08:00"></label><div class="dir-options"><label><input type="checkbox" id="dirAvoidTolls" /> <span data-i18n="Avoid tolls">Avoid tolls</span></label><label><input type="checkbox" id="dirAvoidHighways" /> <span data-i18n="Avoid highways">Avoid highways</span></label><label id="dirTrafficRow" hidden title="Slows each road by how busy it was in your saved city" data-i18n-title="Slows each road by how busy it was in your saved city"><input type="checkbox" id="dirTraffic" /> <span data-i18n="Traffic-aware routing">Traffic-aware routing</span></label><label id="dirTrafficDirRow" class="dir-sub" hidden title="Estimated from the vehicles in your save" data-i18n-title="Estimated from the vehicles in your save"><input type="checkbox" id="dirTrafficDir" /> <span><span data-i18n="Traffic by direction">Traffic by direction</span> <span class="exp-tag" data-i18n="Experimental">Experimental</span></span></label><p class="dir-traffic-note" hidden data-i18n="Times estimated from the traffic in your save.">Times estimated from the traffic in your save.</p></div>
     </div>
     <div class="dir-sheet"><div class="dir-body"></div></div>`;
   document.body.appendChild(el);
@@ -101,6 +109,7 @@ export function createDirections(d: DirectionsDeps) {
     top: () => $<HTMLElement>('.dir-top').getBoundingClientRect().bottom + 8,
   });
 
+  const departInput=el.querySelector<HTMLInputElement>('#dirDepart')!; departInput.onchange=()=>compute();
   const st = {
     /** the trip: start, stops, destination (null: not chosen yet); at most MAX_POINTS */
     pts: [null, null] as (Place | null)[], mode: 'drive' as Mode, avoidTolls: false, avoidHighways: false, traffic: false, trafficDir: false,
@@ -118,16 +127,19 @@ export function createDirections(d: DirectionsDeps) {
   function fareBox(fc: FareCost | null): string {
     if (!fc) return '';
     const none = fc.missing.length === fc.rides.length;
-    if (none) return `<div class="fare-box empty"><span class="muted small">${t('Fares aren’t in the export.')}</span><button class="link-btn" data-pricing="fares">${t('Set transit fares')}</button></div>`;
+    if (none && !fc.rides.some((r) => r.operator || r.assigned)) return `<div class="fare-box empty"><span class="muted small">${t('Fares aren’t in the export.')}</span><button class="link-btn" data-pricing="fares">${t('Set transit fares')}</button></div>`;
     const tr = P.ctx!.transfer;
     const rows = fc.items.map((it, i) => {
       const r = fc.rides[i];
-      const what = it.charged === null ? `<span class="muted">${t('not set')}</span>` : it.transfer ? (it.charged ? t('Transfer +{fee}', { fee: money(it.charged) }) : t('Free transfer')) : money(it.charged);
-      return `<div class="fb-row"><span class="line-pill" style="background:${r.color};color:${textOn(r.color)}"><img src="${iconDataUrl(r.mode, r.color)}" alt="">${esc(r.name)}</span><span class="muted small">${r.km < 10 ? r.km.toFixed(1) : Math.round(r.km)} km</span><span class="fb-amt">${what}</span></div>`;
+      const what = r.conflict ? `<span class="muted">${t('Conflicting operator assignments')}</span>` : it.charged === null ? `<span class="muted">${t('not set')}</span>` : it.transfer ? (r.through ? (it.charged ? t('Through service +{fee}', { fee: money(it.charged) }) : t('Included fare')) : it.charged ? t('Transfer +{fee}', { fee: money(it.charged) }) : t('Free transfer')) : money(it.charged);
+      return `<div class="fb-row"><span class="fb-line"><span class="line-pill" style="background:${r.color};color:${textOn(r.color)}"><img src="${iconDataUrl(r.mode, r.color)}" alt="">${esc(r.name)}</span>${r.operator ? `<button class="fb-operator link-btn small" data-pricing="operators" data-pricing-op="${esc(r.operatorId ?? '')}">${r.logo ? `<img class="operator-logo" src="${esc(r.logo)}" alt="">` : ''}${esc(r.operator)}</button>` : ''}${r.grade ? `<span class="muted small">${esc(r.grade)}</span>` : ''}</span><span class="muted small">${r.km < 10 ? r.km.toFixed(1) : Math.round(r.km)} km</span><span class="fb-amt">${what}</span></div>`;
     }).join('');
-    const rule = tr.mode === 'separate' ? t('Each ride pays its own fare') : tr.mode === 'max' ? t('One ticket per journey') : t('Distance-integrated fare');
-    return `<div class="fare-box"><div class="fb-head"><b>${t('Fare')}</b><b>${money(fc.total)}${fc.missing.length ? '+' : ''}</b></div>${rows}
-      <div class="fb-foot"><span class="muted small">${rule}${tr.mode !== 'separate' && tr.windowMin !== null ? ' · ' + t('{n} min window', { n: tr.windowMin }) : ''}${fc.missing.length ? ' · ' + t('some lines have no fare set') : ''}</span><button class="link-btn" data-pricing="fares">${t('Edit fares')}</button></div></div>`;
+    const hasOperators = fc.rides.some((r) => r.operator), hasLegacy = fc.rides.some((r) => !r.operator);
+    const mode = tr.mode === 'operators' ? tr.fallbackMode ?? 'separate' : tr.mode;
+    const legacyRule = mode === 'separate' ? t('Each ride pays its own fare') : mode === 'max' ? t('One ticket per journey') : t('Distance-integrated fare');
+    const rule = tr.mode === 'operators' && hasOperators ? t('Separate fares by operator') + (hasLegacy ? ' · ' + legacyRule : '') : legacyRule;
+    return `<div class="fare-box"><div class="fb-head"><b>${t('Fare')}</b><b>${none ? t('Not set') : money(fc.total) + (fc.missing.length ? '+' : '')}</b></div>${rows}
+      <div class="fb-foot"><span class="muted small">${rule}${hasLegacy && mode !== 'separate' && tr.windowMin !== null ? ' · ' + t('{n} min window', { n: tr.windowMin }) : ''}${fc.missing.length ? ' · ' + t('some lines have no fare set') : ''}</span><button class="link-btn" data-pricing="${hasOperators ? 'operators' : 'fares'}">${t('Edit fares')}</button></div></div>`;
   }
   P.on(() => { if (isOpen()) render(); });
 
@@ -263,7 +275,7 @@ export function createDirections(d: DirectionsDeps) {
     const pts = st.pts as Place[], from = fromLngLat(...pts[0].ll), to = fromLngLat(...pts[pts.length - 1].ll);
     // with stops the worker routes leg by leg (Router.routeVia); two points ask exactly as before
     const via = pts.length > 2 ? { points: pts.map((p) => fromLngLat(...p.ll)), segs: pts.map((p) => p.seg), labels: pts.map((p) => p.label) } : {};
-    for (const m of MODES) worker.postMessage({ type: 'route', id, mode: m.id, from, to, avoidTolls: st.avoidTolls, avoidHighways: st.avoidHighways, fromSeg: pts[0].seg, toSeg: pts[pts.length - 1].seg, ...via });
+    for (const m of MODES) worker.postMessage({ type: 'route', id, mode: m.id, from, to, avoidTolls: st.avoidTolls, avoidHighways: st.avoidHighways, fromSeg: pts[0].seg, toSeg: pts[pts.length - 1].seg, depart: operatingClock(departInput.value||'08:00'), ...via });
     render();
   }
   function onResult(msg: { id: number; mode: Mode; routes: Route[] }) {
@@ -320,6 +332,7 @@ export function createDirections(d: DirectionsDeps) {
   function render() { renderBody(); sheet.refresh(); }
   function renderBody() {
     ($<HTMLElement>('.dir-options')).hidden = st.mode !== 'drive';
+    ($<HTMLElement>('.dir-time')).hidden = st.mode !== 'transit';
     el.querySelectorAll<HTMLElement>('.dir-mode').forEach((b) => {
       const m = b.dataset.mode as Mode, rs = st.results[m];
       b.classList.toggle('on', m === st.mode);
@@ -336,14 +349,32 @@ export function createDirections(d: DirectionsDeps) {
     body.innerHTML = approxNote() + (st.expanded && sel ? details(sel) : rs.map((r, i) => routeCard(r, i, i === st.sel)).join(''));
   }
 
+  const displayClock=(sec:number)=>boardTime(sec).slice(0,5);
+  const displayTrips=(route:Route)=>continuousRides(route,{
+    sections:leg=>P.rideSections(leg),
+    line:id=>{const p=P.ctx?.physicalLines.find(l=>l.id===id),city=d.city();return p&&city?{color:corridorColor(p,city.meta.lines,city.meta.privateWeld?.satColor)}:undefined;},
+    group:id=>{const g=P.groupOf(id),city=d.city();if(!g)return undefined;return {id:g.id,name:g.name,color:g.corridor&&city?corridorColor(g.corridor,city.meta.lines,city.meta.privateWeld?.satColor):city?.meta.lines.find(l=>l.id===g.whole[0])?.color};},
+    operator:id=>P.ctx?.operators.find(o=>o.id===id),
+    rawOperator:id=>P.lineOperator(id),
+    serviceDestination:id=>P.lineService(id)?.destination,
+    serviceGrade:id=>{const p=P.lineService(id)?.pattern;return d.city()?.meta.timetable?.find(l=>l.id===id)?.loopDirection||(p&&p!=='unspecified'?p[0].toUpperCase()+p.slice(1):undefined);}
+  });
+  const knownPlatform=(leg:Leg)=>{
+    const city=d.city(),stop=leg.stopIds?.[0],index=leg.hopIndices?.[0],clock=leg.departure;
+    if(!city?.meta.timetable||stop===undefined||index===undefined||clock===undefined||!leg.line)return undefined;
+    const station=city.sources.places.features.find(f=>String(f.properties.sids??'').split(',').map(Number).includes(stop));
+    const ids=station?String(station.properties.sids??'').split(',').filter(Boolean).map(Number):[stop];
+    return boardTrackSections(boardsFor(ids,city.meta.timetable,clock,P.ctx)).flat().find(b=>b.face&&b.calls.some(c=>c.line.id===leg.line!.id&&c.index===index))?.platformLabel;
+  };
   function routeCard(r: Route, i: number, on: boolean): string {
     const icon = MODES.find((m) => m.id === r.mode)!.icon;
-    const chips = r.mode === 'transit' ? `<div class="dir-chips">${r.legs.map((l) => l.kind === 'ride'
-      ? `<span class="line-pill" style="background:${l.line!.color};color:${textOn(l.line!.color)}"><img src="${iconDataUrl(l.line!.mode, l.line!.color)}" alt="">${esc(l.line!.name)}</span>`
-      : `<span class="walk-chip">${svg(MODES[2].icon)}${l.dist > 60 ? `<small>${Math.round(l.time / 60) || 1}</small>` : ''}</span>`).join('<i class="chev">›</i>')}</div>` : '';
-    const transfers = r.legs.filter((l) => l.kind === 'ride').length - 1;
+    const chips = r.mode === 'transit' ? `<div class="dir-chips">${displayTrips(r).map(item=>item.kind==='ride'
+      ? (item.sections[0]?`<span class="dir-service-chip">${rideBadge(item.sections[0])}</span>`:'')
+      : `<span class="walk-chip">${svg(MODES[2].icon)}${item.leg.dist > 60 ? `<small>${Math.round(item.leg.time / 60) || 1}</small>` : ''}</span>`).join('<i class="chev">›</i>')}</div>` : '';
+    const timeRange=r.mode==='transit'?`<div class="muted small dc-trip-clock">${displayClock(operatingClock(departInput.value||'08:00'))} – ${displayClock(operatingClock(departInput.value||'08:00')+r.time)}</div>`:'';
+    const count = P.transitCounts(r);
     const sub = r.mode === 'transit'
-      ? `${transfers > 0 ? tn(transfers, '{n} transfer', '{n} transfers') + ' · ' : ''}${t('{dist} walk', { dist: fmtDist(r.legs.filter((l) => l.kind === 'walk').reduce((a, l) => a + l.dist, 0)) })} · ${t('incl. ~{time} est. wait', { time: fmtTime(r.legs.reduce((a, l) => a + (l.wait ?? 0), 0)) })}`
+      ? `${transitCountText(count)} · ${t('{dist} walk', { dist: fmtDist(r.legs.filter((l) => l.kind === 'walk').reduce((a, l) => a + l.dist, 0)) })} · ${t('incl. ~{time} est. wait', { time: fmtTime(r.legs.reduce((a, l) => a + (l.wait ?? 0), 0)) })}`
       : (r.via ? esc(t('via {road}', { road: r.via })) : i === 0 ? t('Fastest route') : t('Alternative route'))
         + (r.tolls?.length ? `<div class="toll-note${r.tollsUnavoidable ? ' warn' : ''}">${r.tollsUnavoidable ? t('Tolls can’t be avoided on this trip') : t('This route has tolls')} · ${tollSummary(P.tollCost(r)!)}</div>` : '')
         + (r.highwayLeft ? `<div class="toll-note">${t('{dist} of highway can’t be avoided', { dist: fmtDist(r.highwayLeft) })}</div>` : '')
@@ -351,31 +382,22 @@ export function createDirections(d: DirectionsDeps) {
     const locals = localsNote(r);
     return `<div class="dir-card${on ? ' on' : ''}" data-idx="${i}">
       <div class="dc-icon">${svg(icon)}</div>
-      <div class="dc-main">${chips}<div class="dc-sub">${sub}${locals}</div>${on && !st.expanded ? `<div class="dc-actions"><button class="dc-details" data-details>${t('Details')}</button>${simButton(r)}</div>` : ''}</div>
+      <div class="dc-main">${chips}${timeRange}<div class="dc-sub">${sub}${locals}</div>${on && !st.expanded ? `<div class="dc-actions"><button class="dc-details" data-details>${t('Details')}</button>${simButton(r)}</div>` : ''}</div>
       <div class="dc-time"><b class="${i === 0 ? 'best' : ''}">${fmtTime(r.time)}</b><span>${fmtDist(r.dist)}</span>${r.mode === 'transit' && fareShort(P.fareCost(r)) ? `<span class="dc-fare">${fareShort(P.fareCost(r))}</span>` : ''}</div>
     </div>`;
   }
 
   function details(r: Route): string {
-    const head = `<div class="dd-head"><button class="icon-btn" data-back aria-label="${t('Back')}">${svg('<path d="M20 11H7.8l5.6-5.6L12 4l-8 8 8 8 1.4-1.4L7.8 13H20z"/>')}</button><div><b>${fmtTime(r.time)}</b> <span class="muted">(${fmtDist(r.dist)})</span>${r.via ? `<div class="muted small">${esc(t('via {road}', { road: r.via }))}</div>` : ''}${r.tolls?.length ? tollDetails(r) : ''}${onewayNote(r, true)}${trafficNote(r)}${simButton(r)}</div></div>`;
+    const head = `<div class="dd-head"><button class="icon-btn" data-back aria-label="${t('Back')}">${svg('<path d="M20 11H7.8l5.6-5.6L12 4l-8 8 8 8 1.4-1.4L7.8 13H20z"/>')}</button><div><b>${fmtTime(r.time)}</b> <span class="muted">(${fmtDist(r.dist)})</span>${r.mode!=='transit'&&r.via ? `<div class="muted small">${esc(t('via {road}', { road: r.via }))}</div>` : ''}${r.mode === 'transit' ? `<div class="muted small">${transitCountText(P.transitCounts(r))}</div>` : ''}${r.tolls?.length ? tollDetails(r) : ''}${onewayNote(r, true)}${trafficNote(r)}${simButton(r)}</div></div>`;
     if (r.mode !== 'transit') return head + `<ol class="steps">${r.legs[0].steps.map(stepRow).join('')}</ol>`;
     const rows: string[] = [`<li class="tr-place"><i class="dot o"></i><b>${esc(first()!.label)}</b></li>`];
-    r.legs.forEach((l, i) => {
-      const next = r.legs[i + 1];
-      if (l.kind === 'walk') {
-        const target = next?.kind === 'ride' ? next.from : last()!.label;
-        rows.push(`<li class="tr-walk"><span class="rail walk"></span>${svg(MODES[2].icon, 'wi')}<div><div>${esc(t('Walk to {place}', { place: target ?? t('destination') }))}</div><div class="muted small">${fmtTime(l.time)} · ${fmtDist(l.dist)}</div>
-          ${l.steps.length > 2 ? `<details><summary>${t('Walking directions')}</summary><ol class="steps mini">${l.steps.map(stepRow).join('')}</ol></details>` : ''}</div></li>`);
-      } else {
-        const c = l.line!.color;
-        rows.push(`<li class="tr-stop"><i class="dot" style="border-color:${c}"></i><b>${esc(l.from!)}</b>${l.wait ? `<div class="muted small tr-wait" title="${t('No timetable in the export: this is a typical average wait for this kind of line')}">${t('Wait ~{time}', { time: fmtTime(l.wait) })} <span class="est">${t('estimate')}</span></div>` : ''}</li>`);
-        const mid = (l.stopNames ?? []).slice(1, -1);
-        rows.push(`<li class="tr-ride"><span class="rail" style="background:${c}"></span><div>
-          <span class="line-pill" style="background:${c};color:${textOn(c)}"><img src="${iconDataUrl(l.line!.mode, c)}" alt="">${esc(l.line!.name)}</span>
-          <div class="muted small" style="margin-top:6px">${t('{time} ride', { time: fmtTime(l.ride ?? l.time) })} · ${tn(l.stops ?? 0, '{n} stop', '{n} stops')}</div>
-          ${mid.length ? `<details><summary>${tn(l.stops ?? 0, 'Ride {n} stop', 'Ride {n} stops')}</summary><ul class="mid">${mid.map((n) => `<li>${esc(n)}</li>`).join('')}</ul></details>` : ''}</div></li>`);
-        rows.push(`<li class="tr-stop"><i class="dot" style="border-color:${c}"></i><b>${esc(l.to!)}</b></li>`);
-      }
+    const trips=displayTrips(r);
+    trips.forEach((item,i)=>{
+      const next=trips[i+1];
+      if(item.kind==='walk'){
+        const l=item.leg,target=next?.kind==='ride'?next.legs[0].from:last()!.label;
+        rows.push(`<li class="tr-walk"><span class="rail walk"></span>${svg(MODES[2].icon,'wi')}<div><div>${esc(t('Walk to {place}',{place:target??t('destination')}))}</div><div class="muted small">${fmtTime(l.time)} · ${fmtDist(l.dist)}</div>${l.steps.length>2?`<details><summary>${t('Walking directions')}</summary><ol class="steps mini">${l.steps.map(stepRow).join('')}</ol></details>`:''}</div></li>`);
+      }else rows.push(rideTimeline(item,{duration:fmtTime,clock:displayClock,platform:knownPlatform}));
     });
     rows.push(`<li class="tr-place"><i class="dot d"></i><b>${esc(last()!.label)}</b></li>`);
     return head + `<ol class="transit-steps">${rows.join('')}</ol>${fareBox(P.fareCost(r))}<div class="dd-schem"><button class="pill" data-schem>${svg('<path d="M4 6h5v2H6v3h3v2H6v3h3v2H4V6zm11 0h5v12h-5v-2h3v-3h-3v-2h3V8h-3V6zM10 11h4v2h-4z"/>')}${t('Show on transit map')}</button></div><p class="muted small dd-note">${d.approx() ? t('Ride and waiting times are estimates. Ride times include stops and traffic.') : t('Ride times follow speed limits, stops and traffic. Waiting times are estimates.')}</p>`;
@@ -437,8 +459,8 @@ export function createDirections(d: DirectionsDeps) {
     if (t.closest('.dir-swap')) { reorder(st.pts.map((_, i) => st.pts.length - 1 - i)); return; } // the whole trip, reversed
     const rm = (t.closest('[data-rm]') as HTMLElement | null)?.dataset.rm;
     if (rm !== undefined && st.pts.length > 2) { const was = typed(); st.pts.splice(+rm, 1); was.splice(+rm, 1); st.active = Math.min(st.active, st.pts.length - 1); renderFields(was); syncMarkers(); compute(); return; }
-    const pricing = (t.closest('[data-pricing]') as HTMLElement | null)?.dataset.pricing as 'tolls' | 'fares' | undefined;
-    if (pricing) { const r = st.results[st.mode]?.[st.sel]; d.editPricing(pricing, pricing === 'tolls' && r?.tolls?.[0] ? { booth: r.tolls.find((x) => P.tollFee(x.booth).fee === null)?.booth ?? r.tolls[0].booth } : undefined); return; }
+    const pricing = (t.closest('[data-pricing]') as HTMLElement | null)?.dataset.pricing as 'tolls' | 'fares' | 'operators' | undefined;
+    if (pricing) { const r = st.results[st.mode]?.[st.sel]; const op = t.closest<HTMLElement>('[data-pricing-op]')?.dataset.pricingOp; d.editPricing(pricing, op ? { operator: op } : pricing === 'tolls' && r?.tolls?.[0] ? { booth: r.tolls.find((x) => P.tollFee(x.booth).fee === null)?.booth ?? r.tolls[0].booth } : undefined); return; }
     if (t.closest('[data-schem]')) { const r = st.results[st.mode]?.[st.sel]; if (r) d.showOnSchematic(r); return; }
     if (t.closest('[data-back]')) { st.expanded = false; render(); sheet.to('half'); return; }
     if (t.closest('[data-sim]')) { const r = st.results[st.mode]?.[st.sel]; if (r) d.simulate(r, last()?.label ?? ''); return; }

@@ -1,3 +1,6 @@
+import { platformFace } from './platform-faces';
+import { interval, boardingPlan, dwellFor, stockHop, type TimedService } from './service-timetable';
+import { serviceDirection } from './service-direction';
 // Directions engine: builds walk / bike / drive graphs from road segments and
 // a transit graph from the game's lines, then runs Dijkstra. Runs in the worker.
 import type { CityData, CNode, CSeg } from './parse';
@@ -7,12 +10,14 @@ import type { OneWayResult } from './oneway';
 import type { TollData } from './tolls';
 import { laneAccess, hasVehicle, type Access } from './access';
 import type { Arrival, LineVehicles } from './sim';
-import { hopTime, legRideTime, modeParams, type Piece } from './transit-time';
+import { hopTime, modeParams, type Piece } from './transit-time';
 import { t } from './i18n';
 import type { SimRules } from './sim/rules';
 import { laneStep, type LaneMove } from './sim/lanes';
 import type { ControlKind } from './sim/controls';
 import { trafficFactor } from './sim/traffic';
+import { continuousHeading, type ThroughCandidate } from './through';
+import { chikoseWelds } from './chikose-weld';
 
 export type Mode = 'drive' | 'transit' | 'walk' | 'bike';
 
@@ -69,9 +74,10 @@ interface Edge {
   tp?: number; tpd?: [number, number];
 }
 
-type Hop = { pts: XY[]; len: number; time: number; segs: number[]; x?: boolean; /** the line isn't joined here (unfinished) */ gap?: boolean; timeOf: (limit?: PieceLimit) => number };
+type Hop = { pts: XY[]; len: number; time: number; segs: number[]; exact?: boolean; x?: boolean; /** the line isn't joined here (unfinished) */ gap?: boolean; timeOf: (limit?: PieceLimit) => number };
 /** km/h override for a piece of track/road and the vehicle type riding it, or undefined to keep the export's */
 type PieceLimit = (seg: CSeg, vType: string) => number | undefined;
+type ThroughOption = { link: ThroughCandidate; fromLine: number; fromIndex: number; toLine: number; toIndex: number; bridge?: {len:number;time:number;pts:XY[]} };
 type RuleFields = Pick<Edge, 'ow' | 'sure' | 'confirmed' | 'speed' | 'spd' | 'noCar'>;
 
 export interface Step { text: string; dist: number; time: number; at: XY; maneuver: string; road?: string; /** toll steps: the booth passed */ booth?: number }
@@ -80,9 +86,14 @@ export interface Leg {
   dist: number; time: number; coords: XY[]; steps: Step[];
   line?: { id: number; name: string; color: string; mode: string }; from?: string; to?: string; stops?: number; stopNames?: string[];
   /** ride legs: seconds in the vehicle, and the estimated wait before boarding (no timetable in the export) */
-  ride?: number; wait?: number;
+  ride?: number; wait?: number; transferWalk?: number; onboardDwell?: number; departure?: number; arrival?: number; through?: true;
   /** ride legs: the stop nodes from boarding to alighting (maps the leg onto the schematic map) */
   stopIds?: number[];
+  hopIndices?: number[];
+  /** In-vehicle seconds per hop, including preceding dwell; totals exactly sum to ride. */
+  hopRideTimes?: number[];
+  physicalPieces?: import('./physical-lines').RidePiece[];
+  directionHint?: { to?: string; via?: string };
   /** driving, walking and biking legs: the roads used, in order, and the metres of each on the route (locals on it: sim/locals.ts) */
   roads?: { seg: number; len: number; /** a toll gate's */ gate?: number }[];
   /** driving legs: the road under each stretch of `coords`, in order (navigation simulation) */
@@ -101,7 +112,7 @@ export interface Span {
   /** posted limit in km/h, only when the export or the save's rules give one */
   limit?: number;
 }
-interface TransitOpts { linePenalty?: Map<number, number>; transferPenalty?: number; walkFactor?: number }
+interface TransitOpts { depart?: number; linePenalty?: Map<number, number>; transferPenalty?: number; walkFactor?: number }
 export interface TollPass { booth: number; name: string; road: string }
 export interface Route {
   mode: Mode; dist: number; time: number; via: string; legs: Leg[];
@@ -202,6 +213,8 @@ export class Router {
   private lines: { id: number; name: string; color: string; mode: string; stops: number[]; hops: Hop[] }[] = [];
   /** stops of a closed station: lines run through without stopping (see setClosure) */
   private closedStops = new Set<number>();
+  private throughOptions: Map<string, ThroughOption> | null = null;
+  private enabledThrough: ThroughOption[] = [];
   private stopWalk = new Map<number, Join[]>(); // stop node → where it joins the walking network (+ seconds to reach)
   private stopPos = new Map<number, XY>();
 
@@ -262,8 +275,13 @@ export class Router {
     }
 
     // transit lines: hop geometry between consecutive stops from the route segments
-    const routeSegs = new Map<string, number[]>(), legs = new Set<string>();
-    for (const s of city.segs) { if (s.path) routeSegs.set(s.sn + ',' + s.en, s.path); legs.add(s.sn + ',' + s.en); }
+    const routeSegs = new Map<string, number[]>(), inferredLegs = new Set<string>();
+    for (const s of city.segs) if (s.path) {
+      const key = s.sn + ',' + s.en;
+      routeSegs.set(key, s.path);
+      if (city.extras?.inferredLegs?.has(s.id)) inferredLegs.add(key);
+    }
+    const legs = new Set(city.segs.map(s => s.sn + "," + s.en));
     for (const tr of city.transports) {
       const mode = modeOf(tr.type);
       if (tr.stops.length < 2 || mode === 'air' || mode === 'tour') continue; // guided walking tours are sightseeing, not transport
@@ -271,7 +289,8 @@ export class Router {
       const joined = tr.stops.some((a, i) => legs.has(a + ',' + tr.stops[(i + 1) % tr.stops.length]));
       const hops = tr.stops.map((a, i) => {
         const b = tr.stops[(i + 1) % tr.stops.length];
-        const segs = (routeSegs.get(a + ',' + b) ?? []).filter((id, k, arr) => k === 0 || id !== arr[k - 1]).map((id) => segById.get(id)).filter((s): s is CSeg => !!s);
+        const key = a + ',' + b, path = (routeSegs.get(key) ?? []).filter((id, k, arr) => k === 0 || id !== arr[k - 1]);
+        const segs = path.map((id) => segById.get(id)).filter((s): s is CSeg => !!s);
         const na = city.nodes.get(a), nb = city.nodes.get(b);
         const { pts, head, tail } = ride(segs, city.nodes, na, nb);
         const L = Math.max(30, len(pts));
@@ -279,10 +298,10 @@ export class Router {
         const timeOf = (limit?: PieceLimit) => {
           const pcs = this.pieces(segs, mode, na, nb, limit);
           if (pcs.length) { pcs[0].len = Math.max(1, pcs[0].len - head); const z = pcs[pcs.length - 1]; z.len = Math.max(1, z.len - tail); }
-          return hopTime(pcs, mode) || L / 8;
+          return stockHop(pcs,{name:tr.name,mode}) ?? (hopTime(pcs, mode) || L / 8);
         };
         const gap = joined && !legs.has(a + ',' + b);
-        return { pts, len: L, time: timeOf(), segs: segs.map((q) => q.id), timeOf, ...(gap && { gap, x: true }) };
+        return { pts, len: L, time: timeOf(), segs: segs.map((q) => q.id), exact: path.length > 0 && path.length === segs.length && !inferredLegs.has(key), timeOf, ...(gap && { gap, x: true }) };
       });
       this.lines.push({ id: tr.id, name: tr.name, color: '#' + tr.color.map((v) => v.toString(16).padStart(2, '0')).join(''), mode, stops: tr.stops, hops });
       for (const sid of tr.stops) {
@@ -533,7 +552,7 @@ export class Router {
 
   /** `fromSeg` / `toSeg`: the road segment drawn on top where the user set that end (a click on a road); used for
    *  driving when it is a motorway, ramp or highway (see highwayEnd), ignored otherwise */
-  route(from: XY, to: XY, mode: Mode, opts: { avoidTolls?: boolean; avoidHighways?: boolean; rules?: boolean; fromSeg?: number; toSeg?: number; heading?: XY } = {}): Route[] {
+  route(from: XY, to: XY, mode: Mode, opts: { avoidTolls?: boolean; avoidHighways?: boolean; rules?: boolean; fromSeg?: number; toSeg?: number; heading?: XY; depart?: number } = {}): Route[] {
     // driving on from a stop: leave in the direction the car arrived. Only if no route does (a dead end that can't be
     // left that way is handled by the U-turn rules at its end, so this is rare) does the stop allow any direction
     if (opts.heading && mode === 'drive' && !this.heading) {
@@ -551,7 +570,7 @@ export class Router {
     if (opts.toSeg !== undefined) this.picked.set(to[0] + ',' + to[1], opts.toSeg);
     try {
       return this.withEnds(mode, [from, to], () => {
-        if (mode === 'transit') return this.transit(from, to);
+        if (mode === 'transit') return this.transit(from, to, opts.depart);
         this.avoidTolls = mode === 'drive' && !!opts.avoidTolls; this.avoidHighways = mode === 'drive' && !!opts.avoidHighways;
         try { return this.roadRoutes(from, to, mode); } finally { this.avoidTolls = this.avoidHighways = false; }
       });
@@ -1197,23 +1216,107 @@ export class Router {
     return { mode, dist, time, via, legs: [{ kind, dist, time, coords: coords.map((p) => toLngLat(p[0], p[1])), steps, roads: parts.map((p) => ({ seg: p.ed.id, len: p.ed.len, ...(p.ed.gate && { gate: p.ed.gate }) })), ...(spans.length ? { spans } : {}), ...(traffic.length ? { traffic } : {}), ...(controls.length ? { controls } : {}) }], ...(tolls.length ? { tolls } : {}), ...(tolls.length && this.avoidTolls ? { tollsUnavoidable: true } : {}), ...(this.avoidHighways && highwayMetres(parts.map((p) => p.ed)) ? { highwayLeft: highwayMetres(parts.map((p) => p.ed)) } : {}) };
   }
 
+  throughCandidates(): ThroughCandidate[] {
+    if (!this.throughOptions) {
+      const groups = new Map<string, { li: number; k: number }[]>();
+      this.lines.forEach((l, li) => {
+        if (!['train', 'metro', 'monorail', 'tram'].includes(l.mode)) return;
+        l.stops.forEach((sid, k) => {
+          const key = l.mode + ':' + sid, a = groups.get(key) ?? [];
+          a.push({ li, k }); groups.set(key, a);
+        });
+      });
+      const links = new Map<string, ThroughOption>(), duplicate = new Set<string>();
+      for (const group of groups.values()) for (const a of group) for (const b of group) {
+        if (a.li === b.li) continue;
+        const from = this.lines[a.li], to = this.lines[b.li];
+        const fromIndex = (a.k + from.stops.length - 1) % from.stops.length;
+        const incoming = from.hops[fromIndex], outgoing = to.hops[b.k];
+        if (!incoming.exact || !outgoing.exact || !continuousHeading(incoming.pts, outgoing.pts)) continue;
+        const point = this.city.nodes.get(from.stops[a.k]), end = incoming.pts.at(-1)!;
+        if (!point || Math.hypot(point.x - end[0], point.z - end[1]) > 12) continue;
+        const fromStop = from.stops[fromIndex], joinStop = from.stops[a.k], toStop = to.stops[(b.k + 1) % to.stops.length];
+        if (fromStop === toStop || fromStop === joinStop || toStop === joinStop) continue;
+        const key = [from.id, fromStop, joinStop, to.id, toStop].join(':');
+        if (links.has(key)) { duplicate.add(key); continue; }
+        const stopName = (id: number) => this.stopNames.get(id) ?? '';
+        links.set(key, { link: { key, fromLine: from.id, toLine: to.id, fromStop, joinStop, toStop, fromName: stopName(fromStop), joinName: stopName(joinStop), toName: stopName(toStop) },
+          fromLine: a.li, fromIndex, toLine: b.li, toIndex: b.k });
+      }
+      for (const key of duplicate) links.delete(key);
+      const welds = chikoseWelds(this.city);
+      const privateLinks: ThroughOption[] = [];
+      for (const w of welds) {
+        const ai=this.lines.findIndex(l=>l.id===w.from), bi=this.lines.findIndex(l=>l.id===w.to);
+        if(ai<0||bi<0)continue;
+        const a=this.lines[ai], b=this.lines[bi], k=a.stops.indexOf(w.fromStop), j=b.stops.indexOf(w.toJoin);
+        if(k<0||j<0||a.stops[(k+1)%a.stops.length]!==w.joinStop||b.stops[(j+1)%b.stops.length]!==w.toStop)continue;
+        const incoming=a.hops[k],outgoing=b.hops[j];
+        if(!incoming.exact||!outgoing.exact)continue;
+        const end=incoming.pts.at(-1)!,start=outgoing.pts[0];
+        if(!end||!start)continue;
+        // Direction test across the explicitly virtual connector without requiring coincident stop IDs.
+        const shifted=outgoing.pts.map(([x,z]):XY=>[x+end[0]-start[0],z+end[1]-start[1]]);
+        const length=Math.hypot(end[0]-start[0],end[1]-start[1]);
+        // The real Sendai export represents the two platform offsets on one physical
+        // double-island station segment (#28314); both project onto its centreline.
+        // The known reverse turnback's geometry has an initial spur, so compare
+        // arrival/departure with the actual ordered station coordinates instead.
+        const sameTrack=length<1&&incoming.segs.includes(28314)&&outgoing.segs.includes(28314);
+        if(sameTrack){
+          const p=this.city.nodes.get(w.fromStop)!, q=this.city.nodes.get(w.joinStop)!, r=this.city.nodes.get(w.toJoin)!, t=this.city.nodes.get(w.toStop)!;
+          const ux=q.x-p.x,uz=q.z-p.z,vx=t.x-r.x,vz=t.z-r.z;
+          if((ux*vx+uz*vz)/(Math.hypot(ux,uz)*Math.hypot(vx,vz))<.25)continue;
+        }else if(length<15||length>35||!continuousHeading(incoming.pts,shifted))continue;
+        const key=[a.id,w.fromStop,w.joinStop,b.id,w.toStop].join(':');
+        const option:ThroughOption={link:{key,fromLine:a.id,toLine:b.id,fromStop:w.fromStop,joinStop:w.joinStop,toJoinStop:w.toJoin,toStop:w.toStop,fromName:this.stopLabel(w.fromStop),joinName:this.stopLabel(w.joinStop),toName:this.stopLabel(w.toStop),mapOnly:true},fromLine:ai,fromIndex:k,toLine:bi,toIndex:j,bridge:{len:sameTrack?0:length,time:sameTrack?0:length/8,pts:[end,start]}};
+        links.set(key,option);privateLinks.push(option);
+      }
+      // Require both directions to be verified; never half-weld a changed export.
+      if(privateLinks.length!==2){ for(const l of privateLinks)links.delete(l.link.key); }
+      else this.enabledThrough=privateLinks;
+      this.throughOptions = links;
+    }
+    return [...this.throughOptions.values()].slice(0, 2000).map((x) => x.link);
+  }
+  setThroughLinks(keys: readonly string[]) {
+    this.throughCandidates();
+    const allowed = new Set(this.throughCandidates().map((c) => c.key));
+    this.enabledThrough = [...new Set(keys)].filter((key) => allowed.has(key)).map((key) => this.throughOptions!.get(key)!);
+  }
+  private throughEdges(offs: number[]) {
+    this.throughCandidates();
+    const edges = new Map<number, { to: number; via: number; target: number; time: number }[]>();
+    for (const link of this.enabledThrough) {
+      const from = this.lines[link.fromLine], to = this.lines[link.toLine];
+      const incoming = from.hops[link.fromIndex], outgoing = to.hops[link.toIndex];
+      if (incoming.x || outgoing.x) continue;
+      const start = offs[link.fromLine] + link.fromIndex, via = offs[link.fromLine] + (link.fromIndex + 1) % from.stops.length;
+      const end = offs[link.toLine] + link.toIndex;
+      const es = edges.get(start) ?? [];
+      es.push({ to: end, via, target: link.toLine, time: incoming.time + dwellFor(from) + (link.bridge?.time??0) });
+      edges.set(start, es);
+    }
+    return edges;
+  }
+
   // ------------------------------------------------------------ transit
   /** Transit options like Google's: fastest, fewer transfers, less walking, and ones avoiding lines already offered. */
-  private transit(from: XY, to: XY): Route[] {
+  private transit(from: XY, to: XY, depart?: number): Route[] {
     const found: Route[] = [];
     const sig = (r: Route) => r.legs.filter((l) => l.line).map((l) => l.line!.id).join('>');
     const add = (r: Route | null) => { if (r && !found.some((f) => sig(f) === sig(r))) found.push(r); };
-    add(this.transitSearch(from, to));
+    add(this.transitSearch(from, to, {depart}));
     if (!found.length) return [];
-    add(this.transitSearch(from, to, { transferPenalty: 600 }));   // fewer transfers
-    add(this.transitSearch(from, to, { walkFactor: 2.5 }));        // less walking
+    add(this.transitSearch(from, to, { depart, transferPenalty: 600 }));   // fewer transfers
+    add(this.transitSearch(from, to, { depart, walkFactor: 2.5 }));        // less walking
     // avoid the lines of what is already offered, a few rounds
     const lineIdx = new Map(this.lines.map((l, i) => [l.id, i]));
     const avoid = new Map<number, number>();
     for (let round = 0; round < 4 && found.length < 6; round++) {
       for (const r of found) for (const l of r.legs) if (l.line) avoid.set(lineIdx.get(l.line.id)!, (avoid.get(lineIdx.get(l.line.id)!) ?? 0) + 900);
       const before = found.length;
-      add(this.transitSearch(from, to, { linePenalty: avoid }));
+      add(this.transitSearch(from, to, { depart, linePenalty: avoid }));
       if (found.length === before) break;
     }
     const best = Math.min(...found.map((r) => r.time));
@@ -1224,10 +1327,12 @@ export class Router {
   private transitSearch(from: XY, to: XY, o: TransitOpts = {}): Route | null {
     const S = this.joins(from, 'walk'), TJ = this.joins(to, 'walk'), T = new Map(TJ.map((x) => [x.node, x.extra]));
     if (!S.length || !T.size) return null;
+    const clock = o.depart ?? 8*3600; const offset = this.scheduleOffsets();
     const N = this.pos.length;
     // state ids: walk nodes [0,N); ride states N + offset(line) + stopIndex
     const offs: number[] = []; let total = N;
     for (const l of this.lines) { offs.push(total); total += l.stops.length; }
+    const throughEdges = this.throughEdges(offs), prevThrough = new Map<number, number>();
     const boardAt = new Map<number, { st: number; extra: number }[]>(); // walk node → ride states
     const alight: { node: number; extra: number }[][] = new Array(total - N);
     this.lines.forEach((l, li) => l.stops.forEach((sid, k) => {
@@ -1241,7 +1346,7 @@ export class Router {
     const dist = new Float64Array(total).fill(Infinity), prev = new Int32Array(total).fill(-1), prevEdge = new Int32Array(total).fill(-1);
     const h = new Heap();
     for (const { node, extra } of S) if (extra < dist[node]) { dist[node] = extra; h.push(extra, node); }
-    const relax = (u: number, v: number, c: number, ei = -1) => { const nd = dist[u] + c; if (nd < dist[v]) { dist[v] = nd; prev[v] = u; prevEdge[v] = ei; h.push(nd, v); } };
+    const relax = (u: number, v: number, c: number, ei = -1, via?: number) => { const nd = dist[u] + c; if (nd < dist[v]) { dist[v] = nd; prev[v] = u; prevEdge[v] = ei; if (via === undefined) prevThrough.delete(v); else prevThrough.set(v, via); h.push(nd, v); } };
     let t = -1, best = Infinity;
     for (let top = h.pop(); top; top = h.pop()) {
       const [d, u] = top;
@@ -1252,18 +1357,21 @@ export class Router {
       if (u < N) {
         for (const ei of this.adj[u]) { const e = this.edges[ei]; if (!this.allowed(e, 'walk')) continue; relax(u, e.a === u ? e.b : e.a, (e.len / WALK) * (o.walkFactor ?? 1), ei); }
         // waiting, plus a transfer penalty after the first ride so it doesn't hop lines for tiny gains
-        const rode = (function f(v: number): boolean { for (let q = prev[v]; q !== -1; q = prev[q]) if (q >= N) return true; return false; })(u);
-        for (const { st, extra } of boardAt.get(u) ?? []) { const li = lineOf(st); relax(u, st, extra + modeParams(this.lines[li].mode).wait + (rode ? o.transferPenalty ?? 150 : 0) + (o.linePenalty?.get(li) ?? 0)); }
+        let lastAlight = -1, alightedAt=0; for (let q = prev[u]; q !== -1; q = prev[q]) if (q >= N) { const li = lineOf(q); lastAlight = this.lines[li].stops[q-offs[li]]; alightedAt=dist[q]-dwellFor(this.lines[li]); break; } const rode = lastAlight >= 0;
+        for (const { st, extra } of boardAt.get(u) ?? []) { const li = lineOf(st), k=st-offs[li], l=this.lines[li];
+          const {walk:transfer,wait}=boardingPlan(clock+d+extra,rode?clock+alightedAt:null,lastAlight,l.stops[k],offset[li][k],interval(l));
+          relax(u, st, extra+transfer+wait+(rode?Math.max(0,(o.transferPenalty??0)-transfer):0)+(o.linePenalty?.get(li)??0)); }
       } else {
         const li = lineOf(u), l = this.lines[li], k = u - offs[li];
         const nk = (k + 1) % l.stops.length;
-        if (!l.hops[k].x) relax(u, offs[li] + nk, l.hops[k].time + modeParams(l.mode).dwell);
+        if (!l.hops[k].x) relax(u, offs[li] + nk, l.hops[k].time + dwellFor(l));
+        for (const e of throughEdges.get(u) ?? []) relax(u, e.to, e.time + (o.linePenalty?.get(e.target) ?? 0), -1, e.via);
         for (const w of alight[u - N] ?? []) relax(u, w.node, w.extra);
       }
     }
     if (t < 0) return null;
     const states: number[] = [];
-    for (let v = t; v !== -1; v = prev[v]) states.unshift(v);
+    for (let v = t; v !== -1; v = prev[v]) { states.unshift(v); const via = prevThrough.get(v); if (via !== undefined) states.unshift(via); }
     if (!states.some((st) => st >= N)) return null; // walking is faster: walk mode covers that
 
     const legs: Leg[] = [];
@@ -1311,9 +1419,14 @@ export class Router {
         const names: string[] = [];
         const stopIds: number[] = [];
         for (let q = 0; q <= hops; q++) { names.push(nameOf((k0 + q) % l.stops.length)); stopIds.push(l.stops[(k0 + q) % l.stops.length]); }
-        const wait = modeParams(l.mode).wait, ride = legRideTime(hopTimes, l.mode);
-        legs.push({ kind: 'ride', dist: rlen, time: ride + wait, ride, wait, coords: ridePts.map((p) => toLngLat(p[0], p[1])), steps: [],
-          line: { id: l.id, name: l.name, color: l.color, mode: l.mode }, from: nameOf(k0), to: nameOf(k1), stops: hops, stopNames: names, stopIds });
+        const through = i > 0 && states[i - 1] >= N && lineOf(states[i - 1]) !== li;
+        const prior=through?lineOf(states[i-1]):-1;
+        const join=through?this.enabledThrough.find(o=>o.fromLine===prior&&o.toLine===li&&o.toIndex===k0&&(o.fromIndex+1)%this.lines[prior].stops.length===states[i-1]-offs[prior]):undefined;
+        if(join?.bridge){ridePts.unshift(...join.bridge.pts);rlen+=join.bridge.len;}
+        const onboardDwell=through?dwellFor(this.lines[prior])+(join?.bridge?.time??0):0;
+        const wait = through ? 0 : interval(l)/2, ride = hopTimes.reduce((a,b)=>a+b,0)+dwellFor(l)*Math.max(0,hopTimes.length-1) + onboardDwell;
+        legs.push({ kind: 'ride', dist: rlen, time: ride + wait, ride, wait, ...(through ? { through: true, onboardDwell } : {}), coords: ridePts.map((p) => toLngLat(p[0], p[1])), steps: [],
+          line: { id: l.id, name: l.name, color: l.color, mode: l.mode }, from: nameOf(k0), to: nameOf(k1), stops: hops, stopNames: names, stopIds, directionHint: this.directionFor(li,k0), hopIndices: Array.from({ length: hops }, (_, q) => (k0 + q) % l.stops.length), hopRideTimes:hopTimes.map((v,q)=>v+(q?dwellFor(l):onboardDwell)) });
         walkStart = this.stopPos.get(l.stops[k1]) ?? walkStart;
         i = j + 1;
       }
@@ -1332,6 +1445,20 @@ export class Router {
     const lastLeg = legs[legs.length - 1];
     if (lastLeg?.kind === 'walk') { lastLeg.dist += acc1; lastLeg.time += acc1 / WALK; } else if (acc1 > 5) legs.push({ kind: 'walk', dist: acc1, time: acc1 / WALK, coords: [toLngLat(...p1), toLngLat(...this.endPoint(to, p1))], steps: [] });
     const distSum = legs.reduce((a, l) => a + l.dist, 0);
+    // Replay the chosen route against the same repeating timetable, without preference penalties.
+    let at=clock, lastStop:number|undefined,lastArrival=clock;
+    for(const leg of legs){
+      if(leg.kind==='ride' && leg.line){
+        const li=this.lines.findIndex(l=>l.id===leg.line!.id), k=leg.hopIndices?.[0]??0;
+        if(li>=0 && !leg.through){
+          const plan=boardingPlan(at,lastStop===undefined?null:lastArrival,lastStop??-1,leg.stopIds?.[0]??-1,offset[li][k],interval(this.lines[li]));
+          leg.transferWalk=plan.walk;leg.wait=plan.wait;leg.departure=plan.departure;leg.time=plan.walk+plan.wait+(leg.ride??0);
+        }else{const plan=boardingPlan(at,null,-1,-1,0,1,leg.onboardDwell??0);leg.wait=0;leg.transferWalk=0;leg.departure=plan.departure;}
+        lastStop=leg.stopIds?.at(-1);
+        leg.arrival=at+leg.time;lastArrival=leg.arrival;
+      }
+      at+=leg.time;
+    }
     const timeSum = legs.reduce((a, l) => a + l.time, 0);
     return { mode: 'transit', dist: distSum, time: timeSum, via: legs.filter((l) => l.line).map((l) => l.line!.name).join(' → '), legs };
   }
@@ -1652,13 +1779,85 @@ export class Router {
    * Every vehicle of a line on its way to each stop: the rest of the hop it is on (by where it is along it), then each
    * further hop with the time spent at the stops between, one lap at most. An estimate on the same times Directions uses.
    */
+  private scheduleOffsets():number[][] {
+    this.throughCandidates();
+    const offsets=this.lines.map(l=>{let elapsed=0;return l.hops.map(h=>{const t=elapsed;elapsed+=h.time+dwellFor(l);return t;});});
+    // The canonical map-only merged services share a phase along the SAT corridor.
+    const patterns=this.city.privateWeld?.patterns;
+    if(patterns?.length===2){
+      const a=patterns[0],b=patterns[1],ai=this.lines.findIndex(l=>l.id===a.id),bi=this.lines.findIndex(l=>l.id===b.id);
+      if(ai>=0&&bi>=0){const phase=offsets[bi][b.join]+interval(this.lines[bi])/2-offsets[ai][a.join];offsets[ai]=offsets[ai].map(x=>x+phase);}
+    }
+    const a=this.enabledThrough.find(o=>o.link.mapOnly&&o.link.fromLine===241), b=this.enabledThrough.find(o=>o.link.mapOnly&&o.link.fromLine===134);
+    if(a&&b&&a.toLine===b.fromLine&&b.toLine===a.fromLine) {
+      const first=this.lines[a.fromLine],second=this.lines[a.toLine];
+      let elapsed=offsets[a.fromLine][a.fromIndex]+first.hops[a.fromIndex].time+dwellFor(first)+(a.bridge?.time??0);
+      for(let step=0;step<second.stops.length;step++){const k=(a.toIndex+step)%second.stops.length;offsets[a.toLine][k]=elapsed;elapsed+=second.hops[k].time+dwellFor(second);}
+      elapsed+=b.bridge?.time??0;
+      // Both continuations carry the same model clock: a departure is never a second unrelated wait.
+      for(let k=b.toIndex;k<first.stops.length;k++){offsets[b.toLine][k]=elapsed;elapsed+=first.hops[k].time+dwellFor(first);}
+    }
+    return offsets;
+  }
+  private directionFor(li:number,k:number):{to?:string;via?:string}|undefined {
+    this.throughCandidates();
+    const l=this.lines[li],n=l.stops.length,names=l.stops.map(id=>this.stopNames.get(id)||'');
+    const key=(id:number)=>this.stopNames.get(id)||'';
+    const merged=this.city.privateWeld?.patterns.find(p=>p.id===l.id);
+    if(merged){
+      const matsudo=l.stops.indexOf(14896),local=l.stops.indexOf(merged.terminal);
+      const distance=(target:number)=>target<0||target===k?Infinity:(target-k+n)%n;
+      const target=distance(matsudo)<distance(local)?matsudo:local;
+      if(target>=0&&key(l.stops[target]))return {to:key(l.stops[target])};
+    }
+    const weld=this.enabledThrough.find(o=>o.link.mapOnly&&o.fromLine===li);
+    if(weld){
+      const delta=(weld.fromIndex-k+n)%n;
+      const toLine=this.lines[weld.toLine];
+      const toNode=weld.link.toLine===134?14896:16258;
+      const target=toLine.stops.indexOf(toNode), ownTurn=l.stops.indexOf(l.id===134?14896:16258);
+      const ownDelta=ownTurn<0||ownTurn===k?Infinity:(ownTurn-k+n)%n;
+      if(delta<ownDelta&&target>=0&&key(toNode))return {to:key(toNode)};
+      if(ownTurn>=0&&ownTurn!==k&&key(l.stops[ownTurn]))return {to:key(l.stops[ownTurn])};
+    }
+    const base=serviceDirection(names,k,l.name);
+    if(base?.direction)return base;
+    // A real heading reversal at the stop gives a stronger end-of-run signal than a
+    // generic immediate-next-station via fallback. Curvature alone is not a turnback.
+    for(let d=1;d<n;d++){
+      const at=(k+d)%n,prev=(at+n-1)%n,next=(at+1)%n;
+      const p=this.city.nodes.get(l.stops[prev]),q=this.city.nodes.get(l.stops[at]),r=this.city.nodes.get(l.stops[next]);
+      const i=l.hops[prev],o=l.hops[at];
+      if(!p||!q||!r||!i.exact||!o.exact||!names[at])continue;
+      const ux=q.x-p.x,uz=q.z-p.z,vx=r.x-q.x,vz=r.z-q.z,den=Math.hypot(ux,uz)*Math.hypot(vx,vz);
+      const back=Math.hypot(p.x-r.x,p.z-r.z);
+      // A reversal on two or more identical rail pieces in reverse order is
+      // strong evidence even when the vehicle skips many intermediate stations.
+      let reversed=0;while(reversed<Math.min(i.segs.length,o.segs.length)&&i.segs[i.segs.length-1-reversed]===o.segs[reversed])reversed++;
+      if(reversed>=2||(den>0&&(ux*vx+uz*vz)/den<-.8&&(back<120||(names[prev]&&names[prev]===names[next]))))return {to:names[at]};
+    }
+    return base;
+  }
+  timetable(): TimedService[] {
+    const offsets=this.scheduleOffsets();
+    const segments=new Map(this.city.segs.map(s=>[s.id,s]));
+    return this.lines.flatMap((l,li)=>{
+      if(!['train','metro'].includes(l.mode))return [];
+      const headsigns:Record<number,{to?:string;via?:string}>={};
+      for(let k=0;k<l.stops.length;k++){const h=this.directionFor(li,k);if(h)headsigns[k]=h;}
+      const platformFaces=l.stops.map((stop,k)=>platformFace(this.city.nodes.get(stop),l.hops[k].segs,l.hops[(k-1+l.stops.length)%l.stops.length].segs,segments,this.city.segTypes,l.mode));
+      const signedArea=l.stops.reduce((sum,id,k)=>{const a=this.city.nodes.get(id),b=this.city.nodes.get(l.stops[(k+1)%l.stops.length]);return sum+(a&&b?a.x*b.z-b.x*a.z:0);},0);
+      const loopDirection:TimedService['loopDirection']=/yamanote|山手線|야마노테/i.test(l.name)&&Math.abs(signedArea)>1?(signedArea<0?'Clockwise':'Counter-clockwise'):undefined;
+      return [{id:l.id,name:l.name,mode:l.mode,color:l.color,stops:[...l.stops],names:l.stops.map(s=>this.stopNames.get(s)??''),offsets:offsets[li],interval:interval(l),headsigns,platformFaces,loopDirection}];
+    });
+  }
   arrivals(v: { [K in keyof LineVehicles]: ArrayLike<number> }): Map<number, Arrival[]> {
     const out = new Map<number, Arrival[]>(), byId = new Map(this.lines.map((l) => [l.id, l])), ways = new Map<string, Way>(), ends = new Map<number, (string | undefined)[]>();
     let left = ARRIVALS, look = LOOKED;
     for (let i = 0; i < v.line.length && left > 0; i++) {
       const l = byId.get(v.line[i]), n = l?.stops.length ?? 0, k0 = l ? l.stops.indexOf(v.stop[i]) : -1;
       if (!l || k0 < 0) continue;
-      const cur = l.hops[(k0 - 1 + n) % n], dwell = modeParams(l.mode).dwell;
+      const cur = l.hops[(k0 - 1 + n) % n], dwell = dwellFor(l);
       if ((look -= cur.pts.length) < 0) break;
       // off its line: still coming from the depot, at a time the line's own path can't tell
       const rest = restOf(cur.pts, [v.x[i], v.z[i]]);
@@ -1671,7 +1870,7 @@ export class Router {
         if (!way) {
           let to = ends.get(l.id);
           if (!to) ends.set(l.id, to = headsigns(l.stops.map((s) => ({ name: this.stopNames.get(s), at: this.stopPos.get(s) }))));
-          ways.set(at, way = to[k] ? { to: to[k] } : this.towards(l.stops, k));
+          ways.set(at, way = this.directionFor(this.lines.indexOf(l), k) ?? (to[k] ? {to: to[k]} : {}));
         }
         if (j) eta += dwell + l.hops[(k - 1 + n) % n].time;
         const list = out.get(l.stops[k]) ?? [];
@@ -1774,6 +1973,7 @@ export class Router {
       // transit: walk nodes [0, N) and ride states, as in transitSearch
       const offs: number[] = []; let total = N;
       for (const l of this.lines) { offs.push(total); total += l.stops.length; }
+      const throughEdges = this.throughEdges(offs);
       const boardAt = new Map<number, { st: number; extra: number; li: number }[]>();
       const alight: Join[][] = new Array(total - N);
       this.lines.forEach((l, li) => l.stops.forEach((sid, k) => {
@@ -1792,11 +1992,12 @@ export class Router {
         if (d > dist[u]) continue;
         if (u < N) {
           for (const ei of this.adj[u]) { const e = this.edges[ei]; if (this.allowed(e, 'walk')) relax(e.a === u ? e.b : e.a, d + e.len / WALK); }
-          for (const { st, extra, li } of boardAt.get(u) ?? []) relax(st, d + extra + modeParams(this.lines[li].mode).wait);
+          for (const { st, extra, li } of boardAt.get(u) ?? []) relax(st, d + extra + interval(this.lines[li])/2);
         } else {
           const li = lineOf(u), l = this.lines[li], k = u - offs[li];
           const nk = (k + 1) % l.stops.length;
-          if (!l.hops[k].x) relax(offs[li] + nk, d + l.hops[k].time + modeParams(l.mode).dwell);
+          if (!l.hops[k].x) relax(offs[li] + nk, d + l.hops[k].time + dwellFor(l));
+          for (const e of throughEdges.get(u) ?? []) relax(e.to, d + e.time);
           for (const w of alight[u - N] ?? []) relax(w.node, d + w.extra);
         }
       }

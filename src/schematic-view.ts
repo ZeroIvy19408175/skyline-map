@@ -1,14 +1,14 @@
 // The schematic transit map screen: pan/zoom, mode filters, line legend,
 // station and line selection, and journeys planned on (or sent to) the diagram.
 import { hopsBetween, type SchemLayout, type SLine, type SStation, type Pt } from './schematic';
-import { renderSchematic, CELL, linePath, lineWidth, textOn } from './schematic-render';
+import { renderSchematic, CELL, linePath, lineWidth, textOn, type StationOperatorMark } from './schematic-render';
 import type { Route } from './router';
 import type { ContextStore } from './context-ui';
 import { iconDataUrl } from './icons';
 import { toLngLat } from './geo';
 import { bottomSheet, isPhone } from './sheet';
 import { t, tn, applyStatic } from './i18n';
-import { fmtTime, fmtDist } from './directions';
+import { fmtTime, fmtDist, transitCountText } from './directions';
 
 type LL = [number, number];
 interface Place { label: string; ll: LL }
@@ -77,7 +77,7 @@ export function createSchematic(d: SchemDeps) {
   // ---------------------------------------------------------------- data
   let apart = false; // every game line by itself, though some are grouped
   try { apart = localStorage.getItem('atlas:schem-apart') === '1'; } catch { /* storage blocked */ }
-  const groups = () => (apart ? [] : d.pricing.groups).map((g) => ({ name: g.name, lines: g.lines }));
+  const groups = () => (apart ? [] : d.pricing.groups).filter(g=>g.whole.length>1).map((g) => ({ name: g.name, lines: g.whole }));
   let drawnWith = '';
   d.pricing.on(() => { if (JSON.stringify(groups()) === drawnWith) { if (!el.hidden) renderModes(); return; } if (el.hidden) st.layout = null; else request(); });
   function request() {
@@ -111,7 +111,15 @@ export function createSchematic(d: SchemDeps) {
     }
     empty.hidden = true;
     const theme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
-    canvas.innerHTML = renderSchematic(L, { theme });
+    const stopIds = new Map<number, number[]>();
+    for (const [stop, station] of Object.entries(L.stopStation)) { const ss = stopIds.get(station) ?? []; ss.push(+stop); stopIds.set(station, ss); }
+    const marks = new Map<number, StationOperatorMark[]>();
+    const railLines = new Set(L.lines.filter(l => l.mode === 'train' || l.mode === 'metro').map(l => l.id));
+    for (const station of L.stations) {
+      const ops = d.pricing.stationOperators(stopIds.get(station.id) ?? [], station.lines.filter(id => railLines.has(id))).flatMap(o => o.logo ? [{ name: o.name, logo: o.logo }] : []);
+      if (ops.length) marks.set(station.id, ops);
+    }
+    canvas.innerHTML = renderSchematic(L, { theme, stationMarks: marks });
     const svg = canvas.querySelector('svg')!;
     st.vb = svg.getAttribute('viewBox')!.split(' ').map(Number);
     st.svgW = st.vb[2]; st.svgH = st.vb[3];
@@ -122,6 +130,7 @@ export function createSchematic(d: SchemDeps) {
     if (fit) fitTo();
     applySelection();
   }
+  d.pricing.on(() => { if (!el.hidden && st.layout) draw(false); });
   function renderModes() {
     $<HTMLElement>('.sm-modes').innerHTML = MODE_ORDER.filter((m) => st.available.includes(m)).map((m) => `<button class="chip${st.modes.includes(m) ? ' on' : ''}" data-mode="${m}" aria-pressed="${st.modes.includes(m)}"><img src="${iconDataUrl(m)}" alt="">${esc(t(MODE_NAMES[m]))}</button>`).join('')
       + (d.pricing.groups.length ? `<button class="chip sm-group${apart ? '' : ' on'}" data-grouped aria-pressed="${!apart}">${esc(t('Grouped lines as one'))}</button>` : '');
@@ -327,12 +336,12 @@ export function createSchematic(d: SchemDeps) {
     const legRows = rides.map((l) => {
       const sl = l.line ? lines.get(l.line.id) : undefined;
       const a = l.stopIds?.length ? S.get(ss[l.stopIds[0]]) : undefined, b = l.stopIds?.length ? S.get(ss[l.stopIds[l.stopIds.length - 1]]) : undefined;
-      return `<li>${sl ? linePill(sl, false, sl.name) : `<span class="line-pill" style="background:${l.line!.color};color:${textOn(l.line!.color)}">${esc(l.line!.name)}</span>`}<span>${esc(a?.name || l.from || '')} → ${esc(b?.name || l.to || '')}</span><small>${tn(l.stops ?? 0, '{n} stop', '{n} stops')}</small></li>`;
+      return `<li>${sl ? linePill(sl, false, sl.name) : `<span class="line-pill" style="background:${l.line!.color};color:${textOn(l.line!.color)}">${esc(l.line!.name)}</span>`}<span>${esc(a?.name || l.from || '')} → ${esc(b?.name || l.to || '')}</span><small>${l.through ? t('Stay on board') + ' · ' : ''}${tn(l.stops ?? 0, '{n} stop', '{n} stops')}</small></li>`;
     }).join('');
-    const transfers = rides.length - 1, walk = r.legs.filter((l) => l.kind === 'walk').reduce((s, l) => s + l.dist, 0);
+    const count = d.pricing.transitCounts(r), walk = r.legs.filter((l) => l.kind === 'walk').reduce((s, l) => s + l.dist, 0);
     const first = rides[0]?.stopIds?.[0], last = rides[rides.length - 1]?.stopIds?.at(-1);
     const A = first !== undefined ? S.get(ss[first]) : undefined, B = last !== undefined ? S.get(ss[last]) : undefined;
-    showCard(`<div class="smc-head"><div class="smc-title">${fmtTime(r.time)}<span class="smc-fare">${fare}</span></div><div class="smc-sub">${transfers > 0 ? tn(transfers, '{n} transfer', '{n} transfers') + ' · ' : ''}${t('{dist} walk', { dist: fmtDist(walk) })}</div></div>
+    showCard(`<div class="smc-head"><div class="smc-title">${fmtTime(r.time)}<span class="smc-fare">${fare}</span></div><div class="smc-sub">${transitCountText(count)} · ${t('{dist} walk', { dist: fmtDist(walk) })}</div></div>
       <ol class="smc-legs">${legRows}</ol>
       <div class="smc-actions">${A && B ? `<button class="pill primary" data-open-dir>${svgI(ICON.dir)}${t('Open in directions')}</button>` : ''}<button class="pill" data-plan-clear>${t('Clear')}</button></div>`);
     applySelection();

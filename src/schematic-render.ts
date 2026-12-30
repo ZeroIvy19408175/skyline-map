@@ -7,7 +7,8 @@ import { layoutSchematic, type SchemLayout, type SchemInput, type LayoutParams, 
 /** px per grid unit (station spacing): set per city from its name lengths, see useLayout */
 export let CELL = 64;
 const U = 40; // size unit for strokes, markers and text, independent of spacing
-export interface RenderOpts { theme: 'light' | 'dark'; /** colour labels that still collide (review tool) */ debug?: boolean }
+export interface StationOperatorMark { name: string; logo: string }
+export interface RenderOpts { stationMarks?: Map<number, StationOperatorMark[]>; theme: 'light' | 'dark'; /** colour labels that still collide (review tool) */ debug?: boolean }
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const f = (v: number) => (Math.round(v * 10) / 10).toString();
 
@@ -129,7 +130,7 @@ const markerBox = (m: Marker, pad: number): Box => m.kind === 'pill'
 export interface PlacedLabel { lines: string[]; station: number; x: number; y: number; anchor: 'start' | 'middle' | 'end'; rot: number; size: number; bold: boolean; box: Box; /** collisions left: lines/markers, other labels */ hits: [number, number] }
 export interface Badge { line: number; x: number; y: number; w: number; h: number; text: string; color: string }
 
-export function placeLabels(L: SchemLayout): { labels: PlacedLabel[]; badges: Badge[] } {
+export function placeLabels(L: SchemLayout, marks: Map<number, StationOperatorMark[]> = new Map()): { labels: PlacedLabel[]; badges: Badge[] } {
   useLayout(L);
   const obstacles = new Index(), placed = new Index();
   for (const l of L.lines) {
@@ -152,7 +153,7 @@ export function placeLabels(L: SchemLayout): { labels: PlacedLabel[]; badges: Ba
     const cx = s.x * CELL, cy = s.y * CELL;
     let best: PlacedLabel | null = null, bestCost = Infinity;
     for (const shrink of [1, 0.86]) {
-      const sz = size * shrink, txt = wrapName(s.name, sz), tw = Math.max(...txt.map((t) => textWidth(t, sz))), th = sz * 1.18 * txt.length;
+      const sz = size * shrink, txt = wrapName(s.name, sz), prefix = (marks.get(s.id)?.length ?? 0) * sz * 1.05, tw = Math.max(...txt.map((t, i) => textWidth(t, sz) + (i ? 0 : prefix))), th = sz * 1.18 * txt.length;
       const dirs = new Set(s.dirs);
       const pref = (k: string) => {
         // prefer the side away from the track: above/below a horizontal run, beside a vertical one
@@ -244,7 +245,7 @@ export function renderSchematic(L: SchemLayout, o: RenderOpts): string {
   const dark = o.theme === 'dark';
   const bg = dark ? '#1f2023' : '#ffffff', ink = dark ? '#e8eaed' : '#1f1f1f';
   const edge = EDGE[o.theme], lost = (c: string) => tone(c) === (dark ? -1 : 1);
-  const { labels, badges } = placeLabels(L);
+  const { labels, badges } = placeLabels(L, o.stationMarks);
   const b = drawnBounds(L, labels, badges);
   const parts: string[] = [];
   parts.push(`<svg xmlns="http://www.w3.org/2000/svg" class="sm-svg" viewBox="${f(b[0])} ${f(b[1])} ${f(b[2] - b[0])} ${f(b[3] - b[1])}" width="${f(b[2] - b[0])}" height="${f(b[3] - b[1])}" font-family="Pretendard, 'Apple SD Gothic Neo', sans-serif">`);
@@ -282,8 +283,14 @@ export function renderSchematic(L: SchemLayout, o: RenderOpts): string {
   for (const lb of labels) {
     const s = byId.get(lb.station)!;
     const rot = lb.rot ? ` transform="rotate(${lb.rot} ${f(lb.x)} ${f(lb.y)})"` : '';
-    const body = lb.lines.length === 1 ? esc(s.name) : lb.lines.map((t, i) => `<tspan x="${f(lb.x)}" dy="${i ? '1.18em' : '-0.24em'}">${esc(t)}</tspan>`).join('');
-    parts.push(`<text class="sm-label" data-station="${s.id}" x="${f(lb.x)}" y="${f(lb.y)}" dy="${lb.lines.length === 1 ? '0.35em' : '0'}" text-anchor="${lb.anchor}" font-size="${f(lb.size)}" font-weight="${lb.bold ? 700 : 600}"${rot}${o.debug && (lb.hits[0] || lb.hits[1]) ? ` fill="${lb.hits[1] ? '#d00' : '#e67e00'}"` : ''}>${body}</text>`);
+    const marks = o.stationMarks?.get(s.id) ?? [], size = lb.size * 0.85, prefix = marks.length * lb.size * 1.05;
+    const firstWidth = textWidth(lb.lines[0], lb.size) + prefix;
+    const left = lb.x - (lb.anchor === 'end' ? firstWidth : lb.anchor === 'middle' ? firstWidth / 2 : 0);
+    const firstX = lb.x + (lb.anchor === 'start' ? prefix : lb.anchor === 'middle' ? prefix / 2 : 0);
+    const body = lb.lines.length === 1 ? esc(s.name) : lb.lines.map((t, i) => `<tspan x="${f(i ? lb.x : firstX)}" dy="${i ? '1.18em' : '-0.24em'}">${esc(t)}</tspan>`).join('');
+    if (marks.length) parts.push(`<g class="sm-operator-marks" data-station="${s.id}"${rot}>${marks.map((m, i) => `<image class="sm-operator-logo" data-station="${s.id}" x="${f(left + i * lb.size * 1.05)}" y="${f(lb.y - size / 2 - (lb.lines.length > 1 ? lb.size * 0.6 : 0))}" width="${f(size)}" height="${f(size)}" href="${esc(m.logo)}"><title>${esc(m.name)}</title></image>`).join('')}</g>`);
+    const textRot = lb.rot ? ` transform="rotate(${lb.rot} ${f(lb.x)} ${f(lb.y)})"` : '';
+    parts.push(`<text class="sm-label" data-station="${s.id}" x="${f(lb.lines.length === 1 ? firstX : lb.x)}" y="${f(lb.y)}" dy="${lb.lines.length === 1 ? '0.35em' : '0'}" text-anchor="${lb.anchor}" font-size="${f(lb.size)}" font-weight="${lb.bold ? 700 : 600}"${textRot}${o.debug && (lb.hits[0] || lb.hits[1]) ? ` fill="${lb.hits[1] ? '#d00' : '#e67e00'}"` : ''}>${body}</text>`);
   }
   parts.push('</g></svg>');
   return parts.join('');

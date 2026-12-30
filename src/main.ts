@@ -1,3 +1,5 @@
+import {operatorBadgeKey,operatorBadgeLayout} from './operator-badge';
+import { transitStrokes, corridorColor } from './transit-strokes';
 import { parseImageId, drawShield } from './shields';
 import * as maplibregl from 'maplibre-gl';
 import { type GeoJSONSource, type LayerSpecification, type MapGeoJSONFeature } from 'maplibre-gl';
@@ -9,7 +11,7 @@ import { buildStyle, SOURCE_KEYS, type StyleOptions } from './style';
 import { elevationAt, registerDemProtocol, setDem } from './dem';
 import { addIcons, iconDataUrl } from './icons';
 import type { BuiltCity, SearchEntry, FC } from './build';
-import { fromLngLat, toLngLat } from './geo';
+import { fromLngLat, toLngLat, type XY } from './geo';
 import { createDirections } from './directions';
 import { letter } from './letter';
 import { createNav } from './nav-ui';
@@ -91,7 +93,7 @@ const state = {
   opts: { transit: true, bus: false, cycling: false, grid: false, labels: true, contours: false, neutralRoads: false, ...saved.opts, buildings3d: true } as Omit<StyleOptions, 'theme' | 'terrain'>,
   terrain3d: false,
   city: null as BuiltCity | null,
-  selectedTransitLines: [] as number[],
+  selectedTransitLines: [] as number[], selectedTransitDefinition: '' as string,
   contoursLoaded: false,
   currentFile: '' as string,
   /** this map's entry in recent cities (recent.ts), or null when it isn't remembered (the sample city) */
@@ -106,7 +108,7 @@ let trafficMode: TrafficMode = (() => { try { return localStorage.getItem(TRAFFI
 /** the city's own buildings and trees on the tilted map, while they are shown */
 let standing: Standing | null = null;
 const persist = () => { try { localStorage.setItem('atlas:opts', JSON.stringify({ mode: state.mode === 'satellite' ? 'map' : state.mode, opts: state.opts })); } catch { /* private mode */ } };
-const styleOpts = (): StyleOptions => ({ ...state.opts, selectedTransitLines: state.selectedTransitLines, ...(hasLanes() ? {} : { bikeFromSave: true }), theme: state.mode === 'night' ? 'dark' : 'light', satellite: state.mode === 'satellite', terrain: state.mode === 'terrain', contours: state.opts.contours || state.mode === 'terrain' });
+const styleOpts = (): StyleOptions => ({ ...state.opts, selectedTransitLines: state.selectedTransitLines, selectedTransitDefinition: state.selectedTransitDefinition, ...(hasLanes() ? {} : { bikeFromSave: true }), theme: state.mode === 'night' ? 'dark' : 'light', satellite: state.mode === 'satellite', terrain: state.mode === 'terrain', contours: state.opts.contours || state.mode === 'terrain' });
 
 // ------------------------------------------------------------------ map
 const initialHash = location.hash; // a shared link's position wins over fit-to-city
@@ -207,6 +209,7 @@ worker.onmessage = (e) => {
     if (more) goOn(); else if (lost || shared) stay(); else if (state.city) beside(); else startPage();
   }
   else if (m.type === 'city') { parsing = false; if (pending && m.kept) { pending.fresh = pending.blob === pending.save?.blob; pending.blob = new Blob([m.kept]); pending.better = looked; } showCity(m.city as BuiltCity); goOn(); }
+  else if (m.type === 'physicalResult') pricingEd.onPhysicalMessage(m);
   else if (m.type === 'route') { if (!schem.onRoute(m)) dir.onResult(m); }
   else if (m.type === 'schematic') schem.onMessage(m);
   else if (m.type === 'reach') reach.onResult(m);
@@ -301,11 +304,13 @@ async function openKept(kept: NonNullable<typeof pending>) {
   if (n !== choice) return;
   dropSample(); openBuffer({ buf, label: kept.file, kept });
 }
+let demoContext: unknown;
 async function openSample() {
   const n = another();
   $('loading').hidden = false; $('loadingTitle').textContent = t('Sample city'); $('loadingStep').textContent = t('Downloading…'); $('loadingBar').style.width = '1%';
   try {
-    const r = await fetch('/samples/seorang.cslmap.gz');
+    const [r, example] = await Promise.all([fetch('/samples/chikose.cslmap.gz'), fetch('/samples/chikose.context.json')]);
+    demoContext = example.ok ? await example.json() : undefined;
     if (!r.ok) throw new Error(r.statusText);
     const buf = await r.arrayBuffer();
     if (n === choice) openBuffer({ buf, label: t('Sample city') });
@@ -371,7 +376,8 @@ function showCity(city: BuiltCity) {
   closure.reset();
   sim.reset();
   $('discoverBtn').hidden = !discoveries.count();
-  state.selectedTransitLines = [];
+  pricingEd.close();
+  state.selectedTransitLines = []; state.selectedTransitDefinition = '';
   state.city = city; pricing.leave(); groups.close();
   state.contoursLoaded = false;
   setDem(city.dem);
@@ -405,7 +411,7 @@ function showCity(city: BuiltCity) {
   if (!hasLanes()) toast(canRoute() ? t('Directions on this map are approximate') : t('Directions are off for this map'));
   if (city.now) sim.give(city.now, city.arrivals, city.areas);
   renderDrawer(city);
-  void pricing.attach(city, shared?.groups);
+  void pricing.attach(city, shared?.groups, new URL(location.href).searchParams.has('sample') ? demoContext : undefined);
   if (schem.isOpen()) schem.close(); // it shows the city that was open
   schem.reset();
   shareLabel();
@@ -591,7 +597,7 @@ async function takePictures() {
       skip.add(key);
       if (!of) continue;
       const { shoot } = await import('./shot');
-      const got = await shoot(of.map, newWorker, buildStyle({ ...styleOpts(), satellite: false, selectedTransitLines: [] }, fontBase), shields, (m, c) => picture(600, 315, m, c.meta.bounds), stop.signal)
+      const got = await shoot(of.map, newWorker, buildStyle({ ...styleOpts(), satellite: false, selectedTransitLines: [], selectedTransitDefinition: '' }, fontBase), shields, (m, c) => picture(600, 315, m, c.meta.bounds), stop.signal)
         .catch((err) => { if (!stop.signal.aborted) { noPicture.add(key); console.warn('[atlas] no picture', err); } return null; });
       if (stop.signal.aborted || !got) continue;
       if (f) await pictureFolder(f, got); else await rememberPicture(r!.id, got);
@@ -760,7 +766,7 @@ function renderDrawer(city: BuiltCity) {
     <div class="city-meta">${esc([tn(s.buildings, '{n} building', '{n} buildings'), tn(s.stations, '{n} station', '{n} stations'), t('Highest point {height} above sea level', { height: fmtHeight(city.meta.elevation.max) })].join(' · '))}</div>`;
   const order = ['train', 'metro', 'monorail', 'tram', 'ferry', 'cablecar', 'bus', 'tour', 'air', 'other'];
   const drawn = city.meta.lines.filter((l) => l.bbox), whole = groupRows();
-  const lines = [...drawn.filter((l) => !pricing.groupOf(l.id)).map((l) => ({ at: `data-line="${l.id}"`, name: l.name, type: l.type, color: l.color })), ...whole.map((g) => ({ ...g, at: `data-group="${g.at}"` }))]
+  const lines = [...drawn.filter((l) => !pricing.groupsOf(l.id).length).map((l) => ({ at: `data-line="${l.id}"`, name: l.name, type: l.type, color: l.color })), ...whole.map((g) => ({ ...g, at: `data-group="${g.at}"` }))]
     .sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type) || a.name.localeCompare(b.name, undefined, { numeric: true }));
   $('lineList').innerHTML = lines.length ? `<details><summary>${t('Transit lines')} <span>${n(lines.length)}</span></summary>${lines.map((l) => `<button class="line-item" ${l.at}><span class="bullet" style="background:${l.color}"></span><span class="lname">${esc(l.name)}</span><span class="lmode">${esc(modeName(l.type))}</span></button>`).join('')}</details>` : '';
 }
@@ -1125,10 +1131,10 @@ void BOOTH_KINDS;
 const INTERACTIVE = ['station', 'toll', 'poi', 'park-label', 'district-label', 'busstop', 'transit-line', 'building-3d', 'building', 'bridge-fill', 'road-fill', 'tunnel-fill', 'ground-rail', 'bridge-rail', 'ground-subway', 'bridge-subway', 'runway', 'lots'];
 const interactive = () => INTERACTIVE.filter((id) => map.getLayer(id) && map.getLayoutProperty(id, 'visibility') !== 'none');
 
-function setTransitSelection(ids: number[]) {
+function setTransitSelection(ids: number[], definition = '') {
   const selected = [...new Set(ids)].sort((a, b) => a - b);
-  if (selected.length === state.selectedTransitLines.length && selected.every((id, i) => id === state.selectedTransitLines[i])) return;
-  state.selectedTransitLines = selected;
+  if (definition === state.selectedTransitDefinition && selected.length === state.selectedTransitLines.length && selected.every((id, i) => id === state.selectedTransitLines[i])) return;
+  state.selectedTransitLines = selected; state.selectedTransitDefinition = definition;
   if (!map.getLayer('transit-line') || !map.getLayer('transit-casing')) return;
   const next = buildStyle(styleOpts(), fontBase);
   timelapse.pause();
@@ -1144,8 +1150,8 @@ function setTransitSelection(ids: number[]) {
   timelapse.refresh();
 }
 
-function setSelection(features: { type: 'Feature'; geometry: any; properties: any }[], transitLines: number[] = []) {
-  setTransitSelection(transitLines);
+function setSelection(features: { type: 'Feature'; geometry: any; properties: any }[], transitLines: number[] = [], definition = '') {
+  setTransitSelection(transitLines, definition);
   (map.getSource('selection') as GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features });
   glowDistrict = null; clearDistrictGlow(map);
 }
@@ -1201,8 +1207,8 @@ function stopList(line: BuiltCity['meta']['lines'][number]) {
 }
 function fareRow(line: BuiltCity['meta']['lines'][number]) {
   if (line.type === 'tour' || line.type === 'air') return '';
-  const r = pricing.lineRule(line.id);
-  return `<div class="p-row"><span>${t('Fare')}</span><span>${r.rule ? esc(describeRule(r.rule, pricing.currency())) + (r.source === 'default' ? ` <small class="muted">${t('(default)')}</small>` : '') : `<span class="muted">${t('Not set')}</span>`} <button class="link-btn" data-edit-fare="${line.id}">${r.rule ? t('Edit') : t('Set fare')}</button></span></div>`;
+  const r = pricing.lineRule(line.id), op = pricing.lineOperator(line.id);
+  return `<div class="p-row"><span>${t('Fare')}</span><span>${r.rule ? esc(describeRule(r.rule, pricing.currency())) + (r.source === 'default' ? ` <small class="muted">${t('(default)')}</small>` : '') : `<span class="muted">${t('Not set')}</span>`}${op ? ` <small class="muted">${esc(op.name)}</small>` : ''} <button class="link-btn" data-edit-fare="${line.id}">${r.rule ? t('Edit') : t('Set fare')}</button></span></div>`;
 }
 /** when the drawn path is not (all) the game's own: part rebuilt from the network (.cmm), or none in the file */
 function pathNote(line: BuiltCity['meta']['lines'][number]) {
@@ -1210,8 +1216,14 @@ function pathNote(line: BuiltCity['meta']['lines'][number]) {
     : !line.bbox && line.type !== 'tour' ? t("The export has no path for this line, so it isn't drawn on the map.") : '';
   return note ? `<p class="p-note">${esc(note)}</p>` : '';
 }
+// The private branch replaced service groups with physical lines; selecting a whole
+// line here highlights every enabled member service, without changing either model.
+function selectPhysicalMembers(id:string,fit:boolean){
+  const g=pricing.groups.find(g=>g.id===id);if(g)selectGroup(g.at,fit);
+}
+
 /** the groups of lines there are on this map, as one line each */
-const groupRows = () => pricing.groups.map((g) => { const ls = groups.linesOf(g.lines); return { at: g.at, name: g.name, type: ls[0].type, color: ls[0].color, lines: ls }; });
+const groupRows = () => pricing.groups.map((g) => { const ls = groups.linesOf(g.lines); return { at: g.at, id:g.id,name: g.name, type: g.corridor?.mode??ls[0].type, color:g.corridor?corridorColor(g.corridor,state.city!.meta.lines,state.city!.meta.privateWeld?.satColor):ls[0].color, lines: ls }; });
 /** several of the game's lines as one: all of them on the map, and the list of them */
 function selectGroup(at: number, fit: boolean) {
   const g = groupRows()[at];
@@ -1220,10 +1232,10 @@ function selectGroup(at: number, fit: boolean) {
   panelPlace = null;
   if (!state.opts.transit || (g.type === 'bus' && !state.opts.bus)) { state.opts.transit = true; if (g.type === 'bus') state.opts.bus = true; applyStyle(); }
   const drawn = g.lines.filter(l => l.bbox), b = drawn.map(l => l.bbox!);
-  setSelection([], drawn.map(l => l.id));
+  setSelection([], [], g.id);
   if (fit && b.length) map.fitBounds([[Math.min(...b.map((x) => x[0])), Math.min(...b.map((x) => x[1]))], [Math.max(...b.map((x) => x[2])), Math.max(...b.map((x) => x[3]))]], { padding: { top: 90, bottom: 60, left: innerWidth > 700 ? 420 : 40, right: 60 }, maxZoom: 15.5 });
   const first = g.lines[0].id;
-  panelRefresh = () => { const now = pricing.groupOf(first); if (now) selectGroup(now.at, false); else selectLine(first, false); };
+  panelRefresh = () => { const now = pricing.groups.find(x=>x.id===g.id); if (now) selectGroup(now.at, false); else selectLine(first, false); };
   panel(head(g.name, `${t('{mode} line', { mode: modeName(g.type) })} · ${tn(g.lines.length, '{n} service', '{n} services')}`, iconDataUrl(g.type, g.color)) + groups.groupHtml(at), g.color);
 }
 function selectLine(id: number, fit: boolean) {
@@ -1250,16 +1262,20 @@ function describe(f: MapGeoJSONFeature, lng: number, lat: number) {
   const layer = f.layer.id;
   const geom = (f.geometry as any);
   panelPlace = { label: labelOf(p, layer), ll: geom.type === 'Point' ? geom.coordinates : [lng, lat] };
-  if (layer === 'transit-line') return selectLine(p.line, false);
+  if (layer === 'transit-line') {if(p.physicalId)return selectPhysicalMembers(String(p.physicalId),false);if(p.groupAt!==undefined)return selectGroup(Number(p.groupAt),false);return selectLine(p.line,false);}
   if (layer === 'station' || layer === 'busstop') {
     const names = String(p.lines ?? p.name).split(' · ').filter(Boolean);
-    // lines of one group are one line here
-    const here = [...new Map(names.map((n) => {
-      const l = state.city!.meta.lines.find((x) => x.name === n), g = l && pricing.groupOf(l.id);
-      return [g ? `group ${g.at}` : n, { name: g?.name ?? n, l: g ? groups.linesOf(g.lines)[0] : l, at: !l ? '' : g ? `data-group="${g.at}"` : `data-line="${l.id}"` }] as const;
+    const stopIds = new Set(String(p.sids ?? '').split(',').filter(Boolean).map(Number));
+    const operators = pricing.stationOperators([...stopIds]);
+    const companyRow = operators.length ? `<div class="p-row"><span>${t('Operators')}</span><span class="station-operators">${operators.map(o => `<span>${o.logo ? `<img class="operator-logo" src="${esc(o.logo)}" alt="">` : ''}${esc(o.name)}</span>`).join('')}</span></div>` : '';
+    const here = [...new Map(names.flatMap(n=>{
+      const l=state.city!.meta.lines.find(x=>x.name===n);
+      const defs=l?pricing.groupsOf(l.id).filter(g=>g.corridor?.members.some(m=>m.enabled&&m.ref.id===l.id&&m.stations?.some(id=>stopIds.has(id)))||g.whole.includes(l.id)):[];
+      if(defs.length)return defs.map(g=>[`group ${g.id}`,{name:g.name,l:groups.linesOf(g.lines)[0],color:g.corridor?corridorColor(g.corridor,state.city!.meta.lines,state.city!.meta.privateWeld?.satColor):groups.linesOf(g.lines)[0]?.color,at:`data-group="${g.at}"`}] as const);
+      return [[n,{name:n,l,color:l?.color,at:l?`data-line="${l.id}"`:''}]] as const;
     })).values()];
     panel(head(layer === 'busstop' ? t('Bus stop') : p.name || t('{mode} station', { mode: modeName(p.poi) }), `${modeName(p.poi)} · ${names.length ? tn(here.length, '{n} line', '{n} lines') : t('No line stops here')}`, iconDataUrl(p.poi, p.color)) +
-      `<div class="p-rows">${here.map(({ name, l }) => (`<div class="p-row"><span><i class="swatch" style="background:${l?.color ?? '#999'}"></i>${esc(name)}</span><span>${esc(l ? modeName(l.type) : '')}</span></div>`)).join('')}</div>${sim.arrivalsHtml(String(p.sids ?? '').split(',').filter(Boolean).map(Number))}` +
+      `<div class="p-rows">${companyRow}${here.map(({ name, l, color }) => (`<div class="p-row"><span><i class="swatch" style="background:${color ?? '#999'}"></i>${esc(name)}</span><span>${esc(l ? modeName(l.type) : '')}</span></div>`)).join('')}</div>${sim.arrivalsHtml(String(p.sids ?? '').split(',').filter(Boolean).map(Number))}` +
       `<div class="p-actions">${here.map(({ name, at }) => (at ? `<button class="pill" ${at}>${esc(t('Show {name}', { name }))}</button>` : '')).join('')}${!names.length ? '' : closeBtn({ kind: 'station', name: layer === 'station' ? p.name || undefined : undefined, at: fromLngLat(geom.coordinates[0], geom.coordinates[1]), scope: layer === 'busstop' ? 'road' : 'stretch', stops: ownStops(p, layer) })}</div>`, p.color);
     setSelection([{ type: 'Feature', geometry: geom, properties: {} }]);
     return;
@@ -1372,8 +1388,11 @@ $('panelBody').addEventListener('click', (e) => {
   if (cp) return needRouting(() => closure.open(JSON.parse(cp)))();
   const dd = (t.closest('[data-dir]') as HTMLElement | null)?.dataset.dir;
   if (dd && panelPlace) { const pl = panelPlace; return needRouting(() => { closePanel(); dd === 'to' ? dir.setTo(pl) : dir.setFrom(pl); })(); }
+  const physicalId=(t.closest('[data-show-physical]') as HTMLElement|null)?.dataset.showPhysical;
+  if(physicalId)return selectPhysicalMembers(physicalId,true);
   const id = (t.closest('[data-line]') as HTMLElement | null)?.dataset.line;
   if (id) return selectLine(+id, true);
+  if (t.closest('[data-edit-physical]')) return pricingEd.open('physical');
   const group = t.closest<HTMLElement>('[data-group]')?.dataset.group;
   if (group) return selectGroup(+group, true);
   const fare = (t.closest('[data-edit-fare]') as HTMLElement | null)?.dataset.editFare;
@@ -1419,6 +1438,7 @@ let caret = false;
 map.getCanvasContainer().addEventListener('pointerdown', () => { caret = !isPhone() && !!talks?.typing(); }, true);
 map.on('click', (e) => {
   if (!state.city || nav.isActive()) return;
+  if (pricingEd.pickPhysical(fromLngLat(e.lngLat.lng, e.lngLat.lat))) return;
   hideCtx(); markPin(0);
   if (street.click(e)) return;
   { const to = aim(); if (to && (caret || to.pointing())) { const p = placeAt(e); if (p) to.put(p); if (p || to.pointing()) return; } }
@@ -1443,17 +1463,108 @@ map.on('mousemove', (e) => {
 });
 
 // ------------------------------------------------------------------ pricing (user-supplied context)
+let previewPhysicalToken = 0;
+function clearPhysicalPreview() {
+  previewPhysicalToken++;
+  (map.getSource('physical-preview') as GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features: [] });
+}
+function previewPhysical(geometry: XY[][], kind: 'section' | 'service') {
+  const token = ++previewPhysicalToken;
+  void styleReady.then(() => {
+    if (token !== previewPhysicalToken) return;
+    const lines = geometry.filter((g) => g.length >= 2).map((g) => g.map((p) => toLngLat(p[0], p[1])));
+    const data = { type: 'FeatureCollection', features: lines.map((coordinates) => ({ type: 'Feature', properties: { color: kind === 'section' ? '#4285f4' : '#de7c2f' }, geometry: { type: 'LineString', coordinates } })) };
+    if (!map.getSource('physical-preview')) {
+      map.addSource('physical-preview', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      map.addLayer({ id: 'physical-preview-outline', source: 'physical-preview', type: 'line', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 8, 'line-opacity': .85 } });
+      map.addLayer({ id: 'physical-preview-line', source: 'physical-preview', type: 'line', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 5 } });
+    }
+    (map.getSource('physical-preview') as GeoJSONSource).setData(data as any);
+    if (lines.length) {
+      const bounds = new maplibregl.LngLatBounds();
+      for (const line of lines) for (const p of line) bounds.extend(p);
+      map.fitBounds(bounds, { padding: isPhone() ? 50 : { left: Math.min(470, Math.max(80, innerWidth / 3)), right: 50, top: 80, bottom: 50 }, duration: 350, maxZoom: 16 });
+    }
+  });
+}
 const pricing = createContextStore();
 const pricingEd = createContextEditor(pricing, {
   // on a phone the lower half is under the sheet
   flyTo: (x, z) => map.flyTo({ center: toLngLat(x, z), zoom: Math.max(map.getZoom(), 16.5), speed: 1.4, offset: [0, isPhone() ? -innerHeight / 4 : 0] }),
   toast,
+  physicalRequest: (m) => worker.postMessage(m), physicalPreview: previewPhysical, physicalClear: clearPhysicalPreview,
   onOpen: () => { closeDrawer(); if (measure.isActive()) measure.close(); if (reach.isActive()) reach.close(); if (timelapse.isActive()) timelapse.close(); },
 });
-const groups = createLineGroups({ store: pricing, lines: () => state.city?.meta.lines ?? [], redraw: () => panelRefresh?.(), raise: () => panelSheet.to('full'), show: (i) => selectGroup(i, true), line: (id) => { panelRefresh = () => selectLine(id, false); } });
+let transitPresentationCity:BuiltCity|null=null,transitPresentationKey='',transitPresentationEpoch=0;
+async function refreshTransitPresentation(){
+ const city=state.city;if(!city||pricing.ctx?.city!==city.meta.name)return;
+ const groups=pricing.groups.filter(g=>g.whole.length>1).map(g=>({at:g.at,id:g.id,name:g.name,lines:g.whole,...(g.corridor?{color:corridorColor(g.corridor,city.meta.lines,city.meta.privateWeld?.satColor)}:{})})),physical=pricing.ctx.physicalLines;
+ const key=JSON.stringify([groups,physical]);if(city===transitPresentationCity&&key===transitPresentationKey)return;
+ const epoch=++transitPresentationEpoch;await styleReady;if(epoch!==transitPresentationEpoch||city!==state.city)return;
+ const src=map.getSource('transit') as GeoJSONSource|undefined;if(!src)return;
+ const presented=transitStrokes(city.sources.transit,groups,physical,city.meta.lines,city.meta.privateWeld?.satColor);
+ src.setData(presented as any);transitPresentationCity=city;transitPresentationKey=key;
+}
+let operatorBadgeEpoch = 0;
+const operatorBadgeImages = new Set<string>();
+const operatorBadgeKeys=new Map<string,string>();let operatorBadgeSeq=0;
+async function refreshOperatorStationBadges() {
+  const city = state.city, context = pricing.ctx, epoch = ++operatorBadgeEpoch;
+  if (!city || !context || context.city !== city.meta.name) return;
+  await styleReady;
+  if (epoch !== operatorBadgeEpoch || state.city !== city) return;
+  const source = map.getSource('places') as GeoJSONSource | undefined;
+  if (!source) return;
+  const badges = new Map<string, { marks: { name: string; logo?: string }[]; id: string }>();
+  const railLines = city.meta.lines.filter(l => ['train', 'metro'].includes(l.type)).map(l => l.id);
+  const features = city.sources.places.features.map(f => {
+    if (f.properties.kind !== 'station' || !['train', 'metro'].includes(String(f.properties.poi))) return f;
+    const stops = String(f.properties.sids ?? '').split(',').filter(Boolean).map(Number);
+    const marks = pricing.stationOperators(stops, railLines).filter(o => o.logo);
+    if (!marks.length) return f;
+    const key = operatorBadgeKey(marks);
+    let badge = badges.get(key);
+    if (!badge) {
+      // Stable sprite identifiers: don't blank the existing symbol while tiles update.
+      let id=operatorBadgeKeys.get(key);if(!id){id='operator-station-'+(++operatorBadgeSeq);operatorBadgeKeys.set(key,id);}
+      badge = { marks, id }; badges.set(key, badge);
+    }
+    return { ...f, properties: { ...f.properties, operatorBadge: badge.id } };
+  });
+  const ready = new Set<string>();
+  await Promise.all([...badges.values()].map(async badge => {
+    try {
+      if(map.hasImage(badge.id)){ready.add(badge.id);return;}
+      const images = await Promise.all(badge.marks.map(o => new Promise<HTMLImageElement>((resolve, reject) => {
+        const img = new Image(); img.onload = () => resolve(img); img.onerror = reject; img.src = o.logo!;
+      })));
+      if (epoch !== operatorBadgeEpoch || state.city !== city) return;
+      const layout=operatorBadgeLayout(images.length),canvas=document.createElement('canvas');
+      canvas.width=layout.width;canvas.height=layout.height;
+      const ctx = canvas.getContext('2d')!;
+      images.forEach((img, i) => {
+        const slot=layout.slots[i],size=slot.size,scale=Math.min(size/img.width,size/img.height),w=img.width*scale,h=img.height*scale;
+        ctx.globalAlpha=slot.alpha;ctx.drawImage(img,slot.x+(size-w)/2,(size-h)/2,w,h);
+      });
+      if(!map.hasImage(badge.id))map.addImage(badge.id, ctx.getImageData(0, 0, canvas.width, canvas.height), { pixelRatio: 2 });
+      ready.add(badge.id); operatorBadgeImages.add(badge.id);
+    } catch {}
+  }));
+  if (epoch !== operatorBadgeEpoch || state.city !== city) return;
+  source.setData({ type: 'FeatureCollection', features: features.map(f => {
+    if ('operatorBadge' in f.properties && !ready.has(String(f.properties.operatorBadge))) {
+      const { operatorBadge: _, ...properties } = f.properties;
+      return { ...f, properties };
+    }
+    return f;
+  }) } as any);
+  // Wait until the new source tiles are idle; removing earlier makes still-visible boundary symbols transparent.
+  map.once('idle',()=>{if(epoch!==operatorBadgeEpoch)return;for(const id of operatorBadgeImages)if(!ready.has(id)){if(map.hasImage(id))map.removeImage(id);operatorBadgeImages.delete(id);}});
+}
+pricing.on((origin) => { if (origin !== 'panel' && !$('panel').hidden) panelRefresh?.(); void refreshOperatorStationBadges();void refreshTransitPresentation(); });
+const groups = createLineGroups({store:pricing,lines:()=>state.city?.meta.lines??[],edit:id=>pricingEd.open('physical',{definition:id}),create:(name,ids,mode)=>pricingEd.open('physical',{newLine:{name,ids,mode}})});
 groups.wire($('panelBody'));
 pricing.on(() => { if (state.city && JSON.stringify(pricing.groups) !== grouped) renderDrawer(state.city); });
-pricing.on((origin) => { if (origin !== 'panel' && !$('panel').hidden) panelRefresh?.(); });
 $('pricingBtn').onclick = () => { closeDrawer(); pricingEd.open(); };
 
 // ------------------------------------------------------------------ schematic transit map

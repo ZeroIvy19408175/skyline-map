@@ -40,6 +40,8 @@ export interface CityData {
   districts: CArea[];
   parks: CArea[];
   transports: CTransport[];
+  /** Private view-only service overlay, never written to raw input. */
+  privateWeld?: import('./chikose-weld').WeldOverlay;
   /** terrain height in metres, row-major, row = +z */
   height: Float32Array;
   /** water depth in metres */
