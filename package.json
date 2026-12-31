@@ -34,6 +34,8 @@
     "lane-catalog": "tsx tools/lane-catalog.ts",
     "check:cmm": "tsx tools/cmm-check.ts",
     "check:cs2": "tsx tools/cs2-check.ts",
+    "check:crp-writer": "tsx tools/crp-writer-check.ts",
+    "check:crp-editor": "tsx tools/crp-editor-check.ts",
     "check:save-map": "tsx tools/save-map-check.ts",
     "asset-names": "tsx tools/asset-names.ts",
     "check:phone": "tsx tools/phone-check.ts",

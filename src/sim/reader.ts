@@ -10,7 +10,7 @@ export class SaveError extends Error {
 
 // ------------------------------------------------------------------ CRP container
 /** checksum: MD5 of the asset's bytes as lowercase hex (SecurityHelper.CalculateChecksum), as the game wrote it */
-export interface CrpEntry { name: string; type: number; offset: number; size: number; checksum: string }
+export interface CrpEntry { name: string; type: number; offset: number; size: number; checksum: string; checksumOffset?: number }
 export interface Crp { name: string; mainAsset: string; entries: CrpEntry[] }
 
 const utf8 = new TextDecoder('utf-8');
@@ -46,11 +46,12 @@ export function readCrp(b: Uint8Array): Crp {
     let en: string, checksum: string;
     [en, p] = netString(b, p);
     [checksum, p] = netString(b, p);
+    const checksumOffset = p - checksum.length;
     if (p + 20 > b.length) throw new SaveError('truncated', 'asset table past end of file');
     const type = dv.getInt32(p, true); p += 4;
     const off = Number(dv.getBigInt64(p, true)); p += 8;
     const size = Number(dv.getBigInt64(p, true)); p += 8;
-    entries.push({ name: en, type, offset: dataOffset + off, size, checksum });
+    entries.push({ name: en, type, offset: dataOffset + off, size, checksum, checksumOffset });
   }
   return { name, mainAsset, entries };
 }
@@ -59,7 +60,7 @@ export function readCrp(b: Uint8Array): Crp {
 export const ASSET_DATA = 52, ASSET_SAVE_META = 101;
 
 /** Fields of SaveGameMetaData (a reflection-serialized object, see PackageDeserializer.DeserializeObject). */
-export interface SaveMeta { cityName?: string; timeStamp?: string; population?: string; mods?: [string, string][] }
+export interface SaveMeta { assetRef?: string; cityName?: string; timeStamp?: string; population?: string; mods?: [string, string][] }
 
 export function readSaveMeta(b: Uint8Array, e: CrpEntry): SaveMeta {
   const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);

@@ -29,7 +29,9 @@ export interface SaveNet {
   prefabNames: (string | null)[]; // PrefabCollection<NetInfo> name table
 }
 
-export function readNet(sd: SaveData): SaveNet {
+export interface NetOffsets { nodePosition: Map<number, number>; segmentDirection: Map<number, number>; nodeLinks?: Map<number, { segments: number[]; nextBuildingNode: number; lane: number }> }
+
+export function readNet(sd: SaveData, offsets?: NetOffsets): SaveNet {
   const sec = section(sd, 'NetManager');
   if (!sec) throw new SaveError('corrupt', 'no NetManager section');
   const { s, end } = sec;
@@ -53,11 +55,17 @@ export function readNet(sd: SaveData): SaveNet {
   const nodeX = new Float32Array(NNODE), nodeY = new Float32Array(NNODE), nodeZ = new Float32Array(NNODE);
   for (let i = 1; i < NNODE; i++) {
     if (!nodeFlags[i]) continue;
+    offsets?.nodePosition.set(i, s.p);
     nodeX[i] = s.f32(); nodeY[i] = s.f32(); nodeZ[i] = s.f32();
-    s.skip(2 * s.u8()); // segment ids
+    const segmentCount = s.u8();
+    const links: number[] = [];
+    if (offsets?.nodeLinks) for (let j = 0; j < segmentCount; j++) links.push(s.u16());
+    else s.skip(2 * segmentCount); // segment ids
     s.skip(4); // buildIndex
     nodeBuilding[i] = s.u16();
-    s.skip(2 + 3 + 1); // nextBuildingNode, lane, laneOffset
+    if (offsets?.nodeLinks) offsets.nodeLinks.set(i, { segments: links, nextBuildingNode: s.u16(), lane: s.u24() });
+    else s.skip(2 + 3);
+    s.skip(1); // laneOffset
     nodeElevation[i] = s.u8();
     nodeLift[i] = s.u8();
     s.skip(1); // connectCount
@@ -84,6 +92,7 @@ export function readNet(sd: SaveData): SaveNet {
     s.skip(8); // buildIndex, modifiedIndex
     segFirstLane[i] = s.u24();
     segPath[i] = s.u24();
+    offsets?.segmentDirection.set(i, s.p);
     for (let k = 0; k < 3; k++) segStartDir[3 * i + k] = s.f32();
     for (let k = 0; k < 3; k++) segEndDir[3 * i + k] = s.f32();
     segStart[i] = s.u16(); segEnd[i] = s.u16();
